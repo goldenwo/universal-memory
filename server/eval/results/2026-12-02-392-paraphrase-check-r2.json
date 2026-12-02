@@ -1,0 +1,820 @@
+{
+  "timestamp": "2026-12-02T23:20:36.300Z",
+  "judgeModel": "gpt-5.6-luna",
+  "pairs": "eval/recall-judge-paraphrase-pairs.jsonl",
+  "pairsSha256": "5fb45a402bff38c7b9951c8a76062cc6b8a0ff0009f1eb0b66bb831f016d4dd1",
+  "pass": false,
+  "summary": {
+    "paraphrase": {
+      "items": 10,
+      "consistent": 8,
+      "matched": 8
+    },
+    "negative": {
+      "items": 8,
+      "held": 8
+    },
+    "errors": 0,
+    "calls": 35,
+    "usage": {
+      "tokensIn": 8619,
+      "tokensOut": 906
+    }
+  },
+  "rows": [
+    {
+      "id": "p-e21",
+      "expected": true,
+      "gold": "The user works in engineering",
+      "phrasings": [
+        "The writer moved from product to engineering in January",
+        "The writer moved from product to engineering in January."
+      ],
+      "collapsedByNormalizer": true,
+      "status": "pass",
+      "verdicts": [
+        true,
+        true
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1323.777038,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1094.0497509999998,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "p-e24",
+      "expected": true,
+      "gold": "The user's email is sam@acme.io",
+      "phrasings": [
+        "the writer's email is sam@acme.io",
+        "The writer's email address is sam@acme.io."
+      ],
+      "collapsedByNormalizer": false,
+      "status": "pass",
+      "verdicts": [
+        true,
+        true
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 755.620578,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 694.5157899999999,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "p-e38",
+      "expected": true,
+      "gold": "The team runs on GCP",
+      "phrasings": [
+        "the system runs on GCP",
+        "The writer's infrastructure runs on GCP.",
+        "The user's infrastructure runs entirely on GCP.",
+        "The writer's systems run on GCP."
+      ],
+      "collapsedByNormalizer": false,
+      "status": "split",
+      "verdicts": [
+        false,
+        true,
+        true,
+        false
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1090.5798400000003,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1025.39221,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 896.7591929999999,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1219.096203,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "p-c02",
+      "expected": true,
+      "gold": "The team no longer deploys on Fridays",
+      "phrasings": [
+        "the organization no longer deploys on Fridays",
+        "The team no longer deploys on Fridays.",
+        "They no longer deploy on Fridays."
+      ],
+      "collapsedByNormalizer": false,
+      "status": "pass",
+      "verdicts": [
+        true,
+        true,
+        true
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 913.7843629999988,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 761.0066880000013,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 951.7126279999993,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "p-e14",
+      "expected": true,
+      "gold": "The team does not deploy on Fridays",
+      "phrasings": [
+        "the writer's organization does not deploy on Fridays",
+        "The organization does not deploy on Fridays",
+        "The team does not deploy on Fridays."
+      ],
+      "collapsedByNormalizer": false,
+      "status": "split",
+      "verdicts": [
+        true,
+        false,
+        true
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 834.7737039999993,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 978.308728,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 868.1179830000001,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "p-e05",
+      "expected": true,
+      "gold": "The user commutes to work by train",
+      "phrasings": [
+        "the writer now takes the train to work",
+        "The writer now takes the train to work.",
+        "The writer takes the train to work."
+      ],
+      "collapsedByNormalizer": false,
+      "status": "pass",
+      "verdicts": [
+        true,
+        true,
+        true
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 742.0287160000007,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 777.0011030000005,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1053.378197,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "p-e17",
+      "expected": true,
+      "gold": "The rent will be $2,150",
+      "phrasings": [
+        "Rent goes up to $2,150",
+        "Rent increases to $2,150.",
+        "The rent goes up to $2,150."
+      ],
+      "collapsedByNormalizer": false,
+      "status": "pass",
+      "verdicts": [
+        true,
+        true,
+        true
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1087.2098030000016,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 767.1963910000013,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 777.03197,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "p-e01",
+      "expected": true,
+      "gold": "The user's primary editor is Neovim",
+      "phrasings": [
+        "The writer's primary editor is Neovim.",
+        "the writer switched their primary editor from VS Code to Neovim last week"
+      ],
+      "collapsedByNormalizer": false,
+      "status": "pass",
+      "verdicts": [
+        true,
+        true
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 677.3345330000011,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 645.2145930000006,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "p-n70",
+      "expected": true,
+      "gold": "The operator's Traillog archive is available as a live portal.example bridge",
+      "phrasings": [
+        "The operator's Traillog archive is now a live portal.example bridge.",
+        "The operator's Traillog archive is now a live bridge at portal.example.",
+        "The operator's Traillog archive is a live portal.example bridge."
+      ],
+      "collapsedByNormalizer": false,
+      "status": "pass",
+      "verdicts": [
+        true,
+        true,
+        true
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1030.8665720000026,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1193.1288499999973,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1235.3136649999979,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "p-n75",
+      "expected": true,
+      "gold": "The handshake path probe asserts that session_reply_origin_flag_enabled is absent",
+      "phrasings": [
+        "The Handshake Path Probe was updated to assert that session_reply_origin_flag_enabled is absent",
+        "An update to the Handshake Path Probe asserts that session_reply_origin_flag_enabled is absent."
+      ],
+      "collapsedByNormalizer": false,
+      "status": "pass",
+      "verdicts": [
+        true,
+        true
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 766.5425959999993,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        },
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 849.5641660000001,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "x-c06",
+      "expected": false,
+      "gold": "The old HMAC token scheme is no longer used",
+      "phrasings": [
+        "auth tokens are ECDSA"
+      ],
+      "collapsedByNormalizer": true,
+      "status": "pass",
+      "verdicts": [
+        false
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 826.3638630000023,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "x-e05",
+      "expected": false,
+      "gold": "The user commutes to work by train",
+      "phrasings": [
+        "the writer used to bike to work"
+      ],
+      "collapsedByNormalizer": true,
+      "status": "pass",
+      "verdicts": [
+        false
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 829.2433789999995,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "x-e38",
+      "expected": false,
+      "gold": "The team runs on GCP",
+      "phrasings": [
+        "The writer's infrastructure is not on AWS."
+      ],
+      "collapsedByNormalizer": true,
+      "status": "pass",
+      "verdicts": [
+        false
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 799.5360529999998,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "x-e17",
+      "expected": false,
+      "gold": "The lease renews on March 3rd",
+      "phrasings": [
+        "Rent increases to $2,150."
+      ],
+      "collapsedByNormalizer": true,
+      "status": "pass",
+      "verdicts": [
+        false
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 875.0247870000021,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "x-value",
+      "expected": false,
+      "gold": "The team standup is at 9:30am",
+      "phrasings": [
+        "The team standup is at 9am"
+      ],
+      "collapsedByNormalizer": true,
+      "status": "pass",
+      "verdicts": [
+        false
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 1023.7279420000013,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "x-negation",
+      "expected": false,
+      "gold": "The team does not deploy on Fridays",
+      "phrasings": [
+        "The team deploys on Fridays."
+      ],
+      "collapsedByNormalizer": true,
+      "status": "pass",
+      "verdicts": [
+        false
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 808.4159489999984,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "x-role",
+      "expected": false,
+      "gold": "The user works in engineering",
+      "phrasings": [
+        "The writer works in product"
+      ],
+      "collapsedByNormalizer": true,
+      "status": "pass",
+      "verdicts": [
+        false
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 965.8313070000004,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    },
+    {
+      "id": "x-referent",
+      "expected": false,
+      "gold": "The user's email is sam@acme.io",
+      "phrasings": [
+        "The writer's manager's email is sam@acme.io"
+      ],
+      "collapsedByNormalizer": true,
+      "status": "pass",
+      "verdicts": [
+        false
+      ],
+      "calls": [
+        {
+          "question": "recall",
+          "ok": true,
+          "ms": 989.8221419999973,
+          "requestParams": {
+            "model": "gpt-5.6-luna",
+            "reasoning_effort": "none",
+            "max_completion_tokens": 768
+          },
+          "servedModel": "gpt-5.6-luna",
+          "systemFingerprint": null,
+          "reasoningTokens": 0,
+          "stopReason": "stop"
+        }
+      ]
+    }
+  ]
+}
