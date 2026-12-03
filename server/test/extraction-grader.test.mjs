@@ -2,7 +2,7 @@
 // Uses the _providerOverride seam (a fake answerGradeInvoke); no live SDK.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { judgeExtraction, EXTRACTION_GRADER_FALLBACK_MODEL, normalizeFact } from '../lib/extraction-grader.mjs';
+import { judgeExtraction, EXTRACTION_GRADER_FALLBACK_MODEL, normalizeFact, RECALL_SYSTEM_PROMPT, PRECISION_SYSTEM_PROMPT } from '../lib/extraction-grader.mjs';
 
 const fake = (content) => ({ answerGradeInvoke: async () => ({ content, usage: { tokensIn: 1, tokensOut: 1 } }) });
 
@@ -274,4 +274,21 @@ test('judgeExtraction: the recall call sees both lists normalised; the precision
   assert.ok(recall.prompt.endsWith('2. The user is in engineering'), recall.prompt);
   assert.ok(precision.prompt.includes('1. the writer moved from product to engineering in January.\n'), precision.prompt);
   assert.ok(precision.prompt.endsWith('2.   The  writer   is in engineering '), precision.prompt);
+});
+
+test('RECALL_SYSTEM_PROMPT: one subject rule — the user\'s own group or setup is the user\'s subject (#392: e14, e38)', () => {
+  // The keyed paraphrase check split, in all 4 runs, on "the organization" / "the system" /
+  // "the writer's systems" vs a gold about "the team". The normaliser leaves those words alone
+  // (they are not the person), so the recall prompt says how to read them.
+  const rule = RECALL_SYSTEM_PROMPT.slice(RECALL_SYSTEM_PROMPT.indexOf('Subjects:'));
+  assert.ok(RECALL_SYSTEM_PROMPT.includes('Subjects:'), 'no subject rule');
+  for (const word of ['the team', 'the organization', 'the system', 'infrastructure']) {
+    assert.ok(rule.includes(word), `subject rule does not name ${word}`);
+  }
+  // The rule must not license matching a named third party (x-referent: the writer's manager)
+  // or loosen values, polarity or time (x-value, x-negation, x-role).
+  assert.match(rule, /named third party[^.]*different subject/);
+  assert.match(rule, /value, polarity and time must still agree/);
+  // Precision checks EXTRACTED against the INPUT; it gets no subject rule.
+  assert.ok(!PRECISION_SYSTEM_PROMPT.includes('Subjects:'));
 });
