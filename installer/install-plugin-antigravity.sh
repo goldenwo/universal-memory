@@ -6,6 +6,7 @@
 # and the hooks.json at the folder's root. This hands that folder to
 # Antigravity's own CLI:
 #   agy plugin validate <folder>
+#   (this script looks for links in the folder)
 #   agy plugin uninstall universal-memory     (a failure here is ignored)
 #   agy plugin install <folder>
 #   agy plugin list --json                    (confirms the result)
@@ -14,6 +15,9 @@
 # ~/.gemini/config/plugins/universal-memory (agy 1.5.3, measured 2026-11-09),
 # so an update has to replace that copy: uninstall, then install. Validating
 # first means a folder Antigravity would refuse never removes a working plugin.
+# Validate does not see everything the copy refuses: a link in the folder passes
+# it and stops the install (agy 1.5.7, measured 2026-12-02), so this script
+# looks for links itself before it uninstalls.
 # Installing over an existing copy, and `agy plugin link`, are not measured.
 #
 # Every agy call reads /dev/null, not this script's stdin. Whether install or
@@ -114,6 +118,25 @@ _validate_out=""
 if ! _validate_out=$("$_AGY" plugin validate "$_PLUGIN_ARG" </dev/null 2>&1); then
   printf '%s\n' "$_validate_out" >&2
   fail "agy plugin validate refused the folder. Nothing was changed: an installed universal-memory plugin is still in place."
+fi
+
+# Links. `agy plugin install` stops at the first entry that is not a plain file
+# or folder ("... is not a regular file or folder"), and validate passes the
+# same folder (agy 1.5.7 on Windows, with a junction at bin/node_modules,
+# measured 2026-12-02; other systems are not measured). The uninstall below
+# would already have run by then. find does not follow links, and Git Bash's
+# find reports a Windows junction as one (measured the same day). A find that
+# fails prints nothing here, and the install goes on as it did before.
+_not_plain=$(find "$_PLUGIN_SRC" ! -type f ! -type d 2>/dev/null || true)
+if [ -n "$_not_plain" ]; then
+  warn "The plugin folder holds entries that are not plain files or folders (links, most often), and Antigravity's copy stops at the first one:"
+  _np_count=0
+  while IFS= read -r _np; do
+    _np_count=$((_np_count + 1))
+    if [ "$_np_count" -le 5 ]; then warn "  ${_np#"$_PLUGIN_SRC"/}"; fi
+  done <<< "$_not_plain"
+  if [ "$_np_count" -gt 5 ]; then warn "  ... and $((_np_count - 5)) more"; fi
+  fail "Nothing was changed: an installed universal-memory plugin is still in place. Remove those entries from $_PLUGIN_SRC and run this again."
 fi
 
 # Replace any earlier copy. No earlier copy makes this fail, which is fine.

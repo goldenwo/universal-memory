@@ -338,6 +338,50 @@ for _n14 in '' 'Installed plugins: universal-memory' '{"plugins":[]}'; do
   else fail_test "N14: does not claim it is listed for [$_n14]" "claimed listed"; fi
 done
 
+# ─── N15: a link in the folder stops before uninstall ────────────────────────
+# `agy plugin install` copies the folder and stops at the first entry that is
+# not a plain file or folder ("... is not a regular file or folder"), while
+# `agy plugin validate` passes the same folder (agy 1.5.7 on Windows, with a
+# junction at bin/node_modules, measured 2026-12-02). By then the earlier copy
+# had been uninstalled, and the machine was left with no plugin.
+#
+# make_link <folder> <link> — a link to a folder: a junction under Git Bash
+# (its `ln -s` makes a copy, and a junction needs no privilege), a symlink
+# elsewhere. Git Bash reports a junction as a symlink, and its `rm -rf` removes
+# the junction and leaves the folder it points to (both measured the same day).
+make_link() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cmd //c mklink //J "$(cygpath -w "$2")" "$(cygpath -w "$1")" >/dev/null 2>&1 || true
+  else
+    ln -s "$1" "$2"
+  fi
+}
+echo ""
+echo "=== N15: a link in the plugin folder stops before uninstall ==="
+new_case n15; make_fakeagy "$T/bin/agy" "$CALLS"
+mkdir -p "$T/plugin/bin" "$T/elsewhere"
+printf 'kept\n' > "$T/elsewhere/kept.txt"
+make_link "$T/elsewhere" "$T/plugin/bin/node_modules"
+if [ -L "$T/plugin/bin/node_modules" ]; then pass "N15: the fixture is a link"
+else fail_test "N15: the fixture is a link" "no link could be made on this machine, so the lines below prove nothing"; fi
+_tx_capture N15 run_installer
+assert_exit_nonzero "N15: exits non-zero" "$TX_EXIT_N15"
+assert_eq "N15: only validate ran, so nothing was uninstalled" "$(calls)" "plugin validate $PLUGIN_ARG"
+assert_contains "N15: names the entry, relative to the plugin folder" "$TX_OUT_N15" "  bin/node_modules"
+assert_contains "N15: says nothing was changed" "$TX_OUT_N15" "Nothing was changed"
+assert_eq "N15: the folder the link points to is untouched" "$(cat "$T/elsewhere/kept.txt" 2>/dev/null)" "kept"
+
+# Many links (a node_modules/.bin on Linux or macOS holds one per tool): the
+# first five are named and the rest are counted.
+new_case n15b; make_fakeagy "$T/bin/agy" "$CALLS"
+mkdir -p "$T/plugin/links" "$T/elsewhere"
+for _n15 in 1 2 3 4 5 6 7; do make_link "$T/elsewhere" "$T/plugin/links/l$_n15"; done
+_tx_capture N15B run_installer
+assert_exit_nonzero "N15: seven links exit non-zero" "$TX_EXIT_N15B"
+assert_eq "N15: seven links: only validate ran" "$(calls)" "plugin validate $PLUGIN_ARG"
+assert_eq "N15: seven links: five are named" "$(printf '%s\n' "$TX_OUT_N15B" | grep -c '  links/l[1-7]$' || true)" "5"
+assert_contains "N15: seven links: the rest are counted" "$TX_OUT_N15B" "and 2 more"
+
 # ─── Summary ──────────────────────────────────────────────────────────────────
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
