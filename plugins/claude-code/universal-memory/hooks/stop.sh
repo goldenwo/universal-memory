@@ -8,12 +8,14 @@
 # version did TRANSCRIPT=$(cat) and therefore never captured anything.)
 #
 # Behavior (all pinned by spec §5):
-#   - Three transcript dialects, ONE parser: Claude Code's transcript JSONL,
+#   - Four transcript dialects, ONE parser: Claude Code's transcript JSONL,
 #     Codex CLI's rollout JSONL (transcript_path is the rollout under Codex;
 #     its response_item/message records map to the same role/text tuple —
-#     2026-09-07, S29/S30) and Antigravity CLI's transcript_full.jsonl
-#     (2026-11-09, S32-S35; reached through agy-stop.sh, which translates
-#     Antigravity's hook input). Everything after the parser is shared.
+#     2026-09-07, S29/S30), Antigravity CLI's transcript_full.jsonl
+#     (2026-11-09, S32-S36; reached through agy-stop.sh, which translates
+#     Antigravity's hook input) and GitHub Copilot's events.jsonl
+#     (2026-12-02, S37-S40; reached through cop-stop.sh). Everything after
+#     the parser is shared.
 #   - Delta cursor at ~/.um/state/stop-cursor-<session_id> (raw transcript
 #     line number already captured). session_id validated ^[A-Za-z0-9._-]+$
 #     before ANY path use. Cursor absent/unreadable ⇒ bounded trailing window
@@ -324,6 +326,38 @@ with fh:
             continue
         if cursor_n is not None and lineno > cursor_n:
             tail.append(e)
+        # GitHub Copilot: transcript_path is events.jsonl, one
+        # {type, data, id, timestamp, parentId} record per line, with a
+        # dotted type (CLI 1.0.83 and VS Code 1.145.2, measured 2026-12-02).
+        # Only two kinds are conversation: what the user typed
+        # (user.message data.content; transformedContent holds Copilot`s own
+        # wrappers) and a final reply (assistant.message). Everything else is
+        # not: hook.end holds every hook`s output, the state this plugin
+        # injected included; tool.* holds tool results; system.message is the
+        # system prompt. Within the two kinds, shapes that are not the user`s
+        # words or the final answer are dropped: a user.message with a source
+        # (hidden skill text, an inter-agent prompt) or from autopilot, and a
+        # reply from a sub-agent or in a phase other than final_answer. A
+        # shape nobody has measured yields LESS text, never more.
+        t = e.get("type")
+        if isinstance(t, str) and "." in t:
+            d = e.get("data")
+            if not isinstance(d, dict) or not isinstance(d.get("content"), str):
+                continue
+            if t == "user.message":
+                if d.get("source") or d.get("isAutopilotContinuation") is True:
+                    continue
+                role = "user"
+            elif t == "assistant.message":
+                if d.get("parentToolCallId") or d.get("phase") not in (None, "final_answer"):
+                    continue
+                role = "assistant"
+            else:
+                continue
+            text = d["content"].strip()
+            if text:
+                msgs.append((lineno, role, text, e.get("timestamp")))
+            continue
         if e.get("isSidechain") or e.get("isMeta"):
             continue
         # Client-synthesized API-error lines pass naive type filters
