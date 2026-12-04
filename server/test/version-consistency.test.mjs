@@ -14,6 +14,8 @@
  *     plugins/codex copy was retired in 2026-10)
  *   - plugins/claude-code/.../.antigravity-plugin/plugin.json  → MUST track (#410: the same plugin folder's manifest
  *     for Antigravity; `agy plugin install` copies the folder, so a stale version there misreports the install)
+ *   - plugins/claude-code/.../.github/plugin/plugin.json       → MUST track (#410: the same plugin folder's manifest
+ *     for GitHub Copilot, which prefers it to the others; `copilot plugin list` reports its version)
  *   - plugins/openclaw/reaction-producer/                     → intentionally EXCLUDED (#201 PR 2: bot-side sidecar,
  *     no manifest; producer ↔ server compatibility rides the additive-only /api/reaction OpenAPI contract, no version pinning)
  */
@@ -45,6 +47,17 @@ test('version drift gate: antigravity plugin manifest tracks server/package.json
     server,
     `antigravity plugin.json version (${agyPlugin}) must equal server/package.json (${server}). ` +
     `It sits beside .claude-plugin/plugin.json in the same folder; bump both on every release.`,
+  );
+});
+
+test('version drift gate: GitHub Copilot plugin manifest tracks server/package.json', () => {
+  const server = versionOf('server/package.json');
+  const copPlugin = versionOf('plugins/claude-code/universal-memory/.github/plugin/plugin.json');
+  assert.equal(
+    copPlugin,
+    server,
+    `GitHub Copilot plugin.json version (${copPlugin}) must equal server/package.json (${server}). ` +
+    `It sits in the same plugin folder as .claude-plugin/plugin.json; bump both on every release.`,
   );
 });
 
