@@ -33,6 +33,10 @@
 #   H12. Session end returns quickly against a server that answers at once
 #        (Copilot gives an interactive /exit about 1.5 s in all, PowerShell
 #        and cmd start-up included).
+#   P1.  Each bash command in copilot-hooks.json, run with bash -c from a
+#        plugin root holding a space, substituted and literal: stdin reaches
+#        the script byte-exact. (The powershell commands are run-hook.test.ps1's
+#        cases 14c and 17.)
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -469,6 +473,42 @@ MS=$((T1 - T0))
 echo "  (session end took ${MS} ms in this shell)"
 if [ "$MS" -lt 1500 ]; then pass "H12: session end under 1.5 s against an immediate 202"
 else fail "H12: session end under 1.5 s against an immediate 202" "${MS} ms"; fi
+
+echo "=== P1: the bash commands in copilot-hooks.json ==="
+# Copilot runs a hook's bash field with bash -c from the plugin root. It puts
+# the root in place of ${CLAUDE_PLUGIN_ROOT} first (measured on Windows); the
+# literal form, expanded by bash from the environment, is run too. The root
+# holds a space. Stub entry scripts record their stdin and print a marker.
+P1_ROOT="$TMPDIR_ROOT/cop plugin root"
+mkdir -p "$P1_ROOT/hooks"
+for s in cop-session-start.sh cop-stop.sh cop-session-end.sh; do
+  printf '#!/usr/bin/env bash\ncat > "%s/stdin-%s"\nprintf "stub-%s"\n' "$TMPDIR_ROOT" "$s" "$s" > "$P1_ROOT/hooks/$s"
+done
+P1_ROWS=$("$PYBIN" -c '
+import json, sys
+sys.stdout.reconfigure(newline=chr(10))
+with open(sys.argv[1], encoding="utf-8") as fh:
+    for event, handlers in json.load(fh)["hooks"].items():
+        print(event + chr(0x1f) + handlers[0]["bash"])
+' "$(native_path "$SCRIPT_DIR/copilot-hooks.json")")
+assert_eq "P1: three bash commands" "$(printf '%s\n' "$P1_ROWS" | grep -c .)" "3"
+P1_PAYLOAD="$FIXTURES/copilot-session-start-stdin.json"
+while IFS=$'\x1f' read -r event cmd; do
+  [ -n "$event" ] || continue
+  s=${cmd##*/hooks/}; s=${s%\"}
+  for form in substituted literal; do
+    rm -f "$TMPDIR_ROOT/stdin-$s"
+    run_cmd=$cmd
+    [ "$form" = literal ] || run_cmd=${cmd//\$\{CLAUDE_PLUGIN_ROOT\}/$P1_ROOT}
+    out=$(cd "$P1_ROOT" && CLAUDE_PLUGIN_ROOT="$P1_ROOT" bash -c "$run_cmd" < "$P1_PAYLOAD")
+    rc=$?
+    if [ "$rc" = 0 ] && [ "$out" = "stub-$s" ] && cmp -s "$P1_PAYLOAD" "$TMPDIR_ROOT/stdin-$s"; then
+      pass "P1: $event ($form): exit 0, stdin byte-exact, stdout back"
+    else
+      fail "P1: $event ($form): exit 0, stdin byte-exact, stdout back" "rc=$rc out='$out'"
+    fi
+  done
+done <<< "$P1_ROWS"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
