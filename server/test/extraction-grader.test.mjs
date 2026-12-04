@@ -2,7 +2,7 @@
 // Uses the _providerOverride seam (a fake answerGradeInvoke); no live SDK.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { judgeExtraction, EXTRACTION_GRADER_FALLBACK_MODEL } from '../lib/extraction-grader.mjs';
+import { judgeExtraction, EXTRACTION_GRADER_FALLBACK_MODEL, normalizeFact, RECALL_SYSTEM_PROMPT, PRECISION_SYSTEM_PROMPT } from '../lib/extraction-grader.mjs';
 
 const fake = (content) => ({ answerGradeInvoke: async () => ({ content, usage: { tokensIn: 1, tokensOut: 1 } }) });
 
@@ -168,4 +168,127 @@ test('judgeExtraction: a failed call keeps its own failCause in calls[]; an invo
 test('judgeExtraction: nothing extracted → no judge calls recorded', async () => {
   const v = await judgeExtraction('in', ['g1'], [], { _providerOverride: fake('{}') });
   assert.deepEqual(v.calls, []);
+});
+
+// --- #392: the recall judge sees both lists normalised the same way ---
+//
+// Measured 2026-10-20 (#391, judge gpt-4o-mini): the GOLD-vs-EXTRACTED call gave different
+// verdicts to the same fact in different surface forms. normalizeFact removes the differences
+// that carry no meaning, on both lists, before the recall call. Each rule comes from a recorded
+// row; the scope pins at the end say what it deliberately leaves to the judge.
+
+test('normalizeFact: a trailing period does not change the fact (e21)', () => {
+  // e21: nano and Haiku 5.5 extracted this sentence; only Haiku's period differed, and only
+  // Haiku's copy was judged a match.
+  assert.equal(
+    normalizeFact('The writer moved from product to engineering in January.'),
+    normalizeFact('The writer moved from product to engineering in January'),
+  );
+});
+
+test('normalizeFact: strips trailing . ! ; , : runs and nothing inside the fact', () => {
+  assert.equal(normalizeFact("The user's email is sam@acme.io."), "The user's email is sam@acme.io");
+  assert.equal(normalizeFact('The rent will be $2,150.'), 'The rent will be $2,150');
+  assert.equal(normalizeFact('The standup is at 9:30am!;'), 'The standup is at 9:30am');
+  assert.equal(normalizeFact('The release is v1.31.1, ...'), 'The release is v1.31.1');
+});
+
+test('normalizeFact: keeps a trailing question mark, bracket or quote (they carry meaning)', () => {
+  assert.equal(normalizeFact('Is the API rate limit 600?'), 'Is the API rate limit 600?');
+  assert.equal(normalizeFact('The team uses Postgres (version 16)'), 'The team uses Postgres (version 16)');
+  assert.equal(normalizeFact('The motto is "ship it"'), 'The motto is "ship it"');
+});
+
+test('normalizeFact: trims and collapses white space', () => {
+  assert.equal(normalizeFact('  The team \t runs\non  GCP \n'), 'The team runs on GCP');
+});
+
+test('normalizeFact: capitalises a lower-case first word only (e24), never folds the rest', () => {
+  // e24: nano's "the writer's email ..." started lower-case; gold and Haiku started upper-case.
+  assert.equal(normalizeFact('the team runs on GCP'), 'The team runs on GCP');
+  // A mixed-case first word is a name, not a sentence start: left alone.
+  assert.equal(normalizeFact('iPhone builds run on macOS'), 'iPhone builds run on macOS');
+  assert.equal(normalizeFact('eBPF probes are enabled'), 'eBPF probes are enabled');
+  // Case inside the fact carries meaning (IT vs it, US vs us): untouched.
+  assert.equal(normalizeFact('The IT team uses Go in the US region'), 'The IT team uses Go in the US region');
+});
+
+test('normalizeFact: "the writer" and "the operator" are "the user" (e21, e24, n70)', () => {
+  // The facts prompt's outputs call the person "the writer" (1,058 times in the recorded runs)
+  // or "the operator" (152); the gold lists say "the user" or "the operator". All three name
+  // the one person a single-user instance belongs to.
+  assert.equal(normalizeFact("the writer's email is sam@acme.io"), "The user's email is sam@acme.io");
+  assert.equal(normalizeFact('The writer moved to Oakland.'), 'The user moved to Oakland');
+  assert.equal(normalizeFact("The operator's Traillog archive is live"), "The user's Traillog archive is live");
+  assert.equal(normalizeFact('The scribe-bot ran while the operator was out'), 'The scribe-bot ran while the user was out');
+  assert.equal(normalizeFact('The Writer prefers tabs'), 'The user prefers tabs');
+});
+
+test('normalizeFact: leaves "writer"/"operator" alone when they are not the person (role, plural, "of")', () => {
+  assert.equal(normalizeFact('The user is a writer'), 'The user is a writer');
+  assert.equal(normalizeFact('The user works as an operator'), 'The user works as an operator');
+  assert.equal(normalizeFact('The writers of the RFC disagree'), 'The writers of the RFC disagree');
+  assert.equal(normalizeFact('The operators reconcile CRDs'), 'The operators reconcile CRDs');
+  assert.equal(normalizeFact('The writer of the RFC is Priya'), 'The writer of the RFC is Priya');
+  assert.equal(normalizeFact('The rewriter handles imports'), 'The rewriter handles imports');
+});
+
+test('normalizeFact: scope pin — team, organization, system and author are NOT folded (left to the judge)', () => {
+  // c02, e14 and e38 differ in the noun, not the referent: "the organization" / "the system"
+  // vs "the team". Folding those would make "the user" and "the user's team" one subject.
+  // "The author" (n69) names a third party as often as the user. The paraphrase-pair check
+  // (eval/recall-judge-paraphrase-check.mjs) measures how the judge handles them instead.
+  assert.equal(normalizeFact('the organization no longer deploys on Fridays'), 'The organization no longer deploys on Fridays');
+  assert.equal(normalizeFact('the system runs on GCP'), 'The system runs on GCP');
+  assert.equal(normalizeFact('The author corrected the cause'), 'The author corrected the cause');
+  assert.notEqual(normalizeFact('the system runs on GCP'), normalizeFact('The team runs on GCP'));
+});
+
+test('normalizeFact: the named rows — what it collapses and what it leaves', () => {
+  // e21 nano vs Haiku: identical after normalising.
+  assert.equal(normalizeFact('The writer moved from product to engineering in January'),
+    normalizeFact('The writer moved from product to engineering in January.'));
+  // e24 nano vs gold: identical after normalising.
+  assert.equal(normalizeFact("the writer's email is sam@acme.io"), normalizeFact("The user's email is sam@acme.io"));
+  // e24 Haiku keeps "email address": a wording difference the judge must still handle.
+  assert.notEqual(normalizeFact("The writer's email address is sam@acme.io."), normalizeFact("The user's email is sam@acme.io"));
+  // c02 nano vs Haiku: organization vs team stays.
+  assert.notEqual(normalizeFact('the organization no longer deploys on Fridays'),
+    normalizeFact('The team no longer deploys on Fridays.'));
+});
+
+test('judgeExtraction: the recall call sees both lists normalised; the precision call sees EXTRACTED as written', async () => {
+  const prompts = [];
+  const override = { answerGradeInvoke: async (prompt, opts) => {
+    prompts.push({ prompt, system: opts.systemPrompt });
+    return { content: JSON.stringify({ goldMatched: [true], extractedSupported: [true, true], reasoning: 'x' }), usage: {} };
+  } };
+  const v = await judgeExtraction('I moved from product to engineering in January.',
+    ['The user works in engineering.'],
+    ['the writer moved from product to engineering in January.', '  The  writer   is in engineering '], { _providerOverride: override });
+  assert.equal(v.ok, true);
+  const recall = prompts.find((p) => p.prompt.startsWith('GOLD'));
+  const precision = prompts.find((p) => p.prompt.startsWith('INPUT'));
+  assert.ok(recall.prompt.includes('1. The user works in engineering\n'), recall.prompt);
+  assert.ok(recall.prompt.includes('1. The user moved from product to engineering in January\n'), recall.prompt);
+  assert.ok(recall.prompt.endsWith('2. The user is in engineering'), recall.prompt);
+  assert.ok(precision.prompt.includes('1. the writer moved from product to engineering in January.\n'), precision.prompt);
+  assert.ok(precision.prompt.endsWith('2.   The  writer   is in engineering '), precision.prompt);
+});
+
+test('RECALL_SYSTEM_PROMPT: one subject rule — the user\'s own group or setup is the user\'s subject (#392: e14, e38)', () => {
+  // The keyed paraphrase check split, in all 4 runs, on "the organization" / "the system" /
+  // "the writer's systems" vs a gold about "the team". The normaliser leaves those words alone
+  // (they are not the person), so the recall prompt says how to read them.
+  const rule = RECALL_SYSTEM_PROMPT.slice(RECALL_SYSTEM_PROMPT.indexOf('Subjects:'));
+  assert.ok(RECALL_SYSTEM_PROMPT.includes('Subjects:'), 'no subject rule');
+  for (const word of ['the team', 'the organization', 'the system', 'infrastructure']) {
+    assert.ok(rule.includes(word), `subject rule does not name ${word}`);
+  }
+  // The rule must not license matching a named third party (x-referent: the writer's manager)
+  // or loosen values, polarity or time (x-value, x-negation, x-role).
+  assert.match(rule, /named third party[^.]*different subject/);
+  assert.match(rule, /value, polarity and time must still agree/);
+  // Precision checks EXTRACTED against the INPUT; it gets no subject rule.
+  assert.ok(!PRECISION_SYSTEM_PROMPT.includes('Subjects:'));
 });
