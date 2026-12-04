@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# install-plugin-copilot.sh — GitHub Copilot CLI plugin installer (#410)
+#
+# Copilot installs plugins from a marketplace, and this repository's marketplace
+# (.claude-plugin/marketplace.json) serves the same plugin folder Claude Code
+# gets. Copilot reads that folder's .github/plugin/plugin.json, whose hooks are
+# hooks/copilot-hooks.json. This runs the two commands the README gives:
+#   copilot plugin marketplace add goldenwo/universal-memory
+#   copilot plugin install universal-memory@universal-memory
+# and moves an existing install forward. Copilot CLI 1.0.83, measured
+# 2026-12-03 against an isolated COPILOT_HOME:
+#   - a repeat `marketplace add` fails ("already registered") whatever the
+#     source, so the registered marketplaces are read first;
+#   - an upgrade is `marketplace update` then `install` again (install is
+#     repeatable);
+#   - a local-folder marketplace is loaded live and has nothing to update;
+#   - switching source takes `plugin uninstall`, `marketplace remove`, `add`.
+# Nothing is asked of the user afterwards: Copilot runs a plugin's hooks with
+# no approval step.
+#
+# Every copilot call reads /dev/null, not this script's stdin: under the
+# installer's dispatcher stdin may be a pipe that never closes.
+#
+# Usage:
+#   bash installer/install-plugin-copilot.sh [--yes]
+#
+# Environment overrides:
+#   UM_PLUGIN_MARKETPLACE  Marketplace source (default goldenwo/universal-memory;
+#                          a local checkout folder works too, loaded live)
+#   COPILOT_HOME           Copilot's home (default ~/.copilot), as Copilot reads
+#                          it. Passed through; never set here.
+
+set -euo pipefail
+
+info()  { printf '\033[1;34m[install-plugin-copilot]\033[0m %s\n' "$*"; }
+ok()    { printf '\033[1;32m[install-plugin-copilot]\033[0m %s\n' "$*"; }
+warn()  { printf '\033[1;33m[install-plugin-copilot]\033[0m %s\n' "$*"; }
+fail()  { printf '\033[1;31m[install-plugin-copilot]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# --yes is accepted for the dispatcher's sake; nothing here prompts.
+# --server-url is accepted and ignored: the hooks read ~/.um/endpoint.
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --server-url) shift ;;
+    *) : ;;
+  esac
+  shift
+done
+
+if [ -z "${HOME:-}" ] && [ -z "${COPILOT_HOME:-}" ]; then
+  fail "HOME is not set — cannot locate Copilot's home (~/.copilot)"
+fi
+
+_PLUGIN="universal-memory@universal-memory"
+_MARKETPLACE="${UM_PLUGIN_MARKETPLACE:-goldenwo/universal-memory}"
+_COPILOT_HOME="${COPILOT_HOME:-$HOME/.copilot}"
+
+# A local folder is handed to copilot (a Windows program on Windows) in its
+# native form; Copilot lists it back that way.
+_SOURCE="$_MARKETPLACE"
+_LOCAL=0
+if [ -d "$_MARKETPLACE" ]; then
+  _LOCAL=1
+  if command -v cygpath >/dev/null 2>&1; then _SOURCE=$(cygpath -w "$_MARKETPLACE"); fi
+fi
+
+_print_commands() {
+  warn "  copilot plugin marketplace add $_SOURCE"
+  warn "  copilot plugin install $_PLUGIN"
+}
+
+# _norm <source> — a source as compared: no "Kind: " prefix, forward slashes,
+# no trailing slash, lower case.
+_norm() {
+  printf '%s' "$1" | sed -e 's/^[A-Za-z]*: //' -e 's#\\#/#g' -e 's#/*$##' | tr '[:upper:]' '[:lower:]'
+}
+
+if ! command -v copilot >/dev/null 2>&1; then
+  if [ -d "$_COPILOT_HOME" ]; then
+    warn "GitHub Copilot's CLI (copilot) is not on PATH. Install it (npm install -g @github/copilot), then run:"
+    _print_commands
+  else
+    info "GitHub Copilot CLI not detected (no copilot on PATH, no $_COPILOT_HOME) — skipping the Copilot plugin install."
+  fi
+  exit 0
+fi
+
+info "Registering the plugin with GitHub Copilot (marketplace: $_SOURCE)..."
+
+# The registered universal-memory marketplace, as listed: "GitHub: owner/repo"
+# or "Local: <path>". Empty when there is none or the list fails; then the add
+# below says what is wrong.
+_listed=""
+if _mkt_out=$(copilot plugin marketplace list </dev/null 2>/dev/null); then
+  _listed=$(printf '%s\n' "$_mkt_out" | sed -n 's/^[[:space:]]*[^[:space:]]* universal-memory (\(.*\))[[:space:]]*$/\1/p' | head -1)
+fi
+
+if [ -z "$_listed" ]; then
+  copilot plugin marketplace add "$_SOURCE" </dev/null >/dev/null \
+    || fail "copilot plugin marketplace add $_SOURCE failed. Run it again by hand to see why, then: copilot plugin install $_PLUGIN"
+elif [ "$(_norm "$_listed")" = "$(_norm "$_SOURCE")" ]; then
+  # A local folder is read live; only a Git marketplace has a newer revision.
+  if [ "$_LOCAL" -eq 0 ]; then
+    copilot plugin marketplace update universal-memory </dev/null >/dev/null \
+      || warn "copilot plugin marketplace update universal-memory failed — installing from the copy already on disk"
+  fi
+else
+  info "Copilot has universal-memory registered from $_listed; switching it to $_SOURCE."
+  # Not installed is fine here: the remove below is what must work.
+  copilot plugin uninstall universal-memory </dev/null >/dev/null 2>&1 || true
+  copilot plugin marketplace remove universal-memory </dev/null >/dev/null \
+    || fail "copilot plugin marketplace remove universal-memory failed. To finish by hand: copilot plugin marketplace remove universal-memory, then copilot plugin marketplace add $_SOURCE, then copilot plugin install $_PLUGIN"
+  copilot plugin marketplace add "$_SOURCE" </dev/null >/dev/null \
+    || fail "copilot plugin marketplace add $_SOURCE failed. Run it again by hand to see why, then: copilot plugin install $_PLUGIN"
+fi
+
+copilot plugin install "$_PLUGIN" </dev/null >/dev/null \
+  || fail "copilot plugin install $_PLUGIN failed. Run it again by hand to see why."
+
+_installed=""
+if _list_out=$(copilot plugin list </dev/null 2>/dev/null); then
+  _installed=$(printf '%s\n' "$_list_out" | grep -o "$_PLUGIN ([^)]*)" | head -1 || true)
+fi
+if [ -z "$_installed" ]; then
+  warn "copilot plugin install reported success, but \`copilot plugin list\` does not show universal-memory. To see what Copilot has, and to try again:"
+  warn "  copilot plugin list"
+  warn "  copilot plugin install $_PLUGIN"
+  exit 1
+fi
+ok "GitHub Copilot plugin installed: $_installed."
+ok "It takes effect in the next copilot session; there is nothing to approve."
+
+if [ ! -s "$HOME/.um/endpoint" ]; then
+  warn "No server address is saved yet (~/.um/endpoint is missing). Turns will be sent to http://localhost:6335, but no project state or memory will be injected until one is saved. Save it with:"
+  warn "  bash installer/install.sh --remote <server URL>     (http://localhost:6335 for a server on this machine)"
+fi
