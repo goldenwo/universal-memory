@@ -440,7 +440,7 @@ assert_contains "H10: the turns carry the cwd's project" "$(cat "$CAP_DIR/body_1
 assert_not_contains "H10: UM's own injection is not captured" "$(cat "$CAP_DIR"/body_* 2>/dev/null)" "INJECTED-STATE-MARKER"
 assert_contains "H10: own log line" "$LOG" "cop-stop ok sid=$SID"
 assert_contains "H10: the inner posted line" "$LOG" "stop posted http=200 n=4 project=example-project"
-assert_eq "H10: the cursor file is named for the session" "$(cat "$H/.um/state/stop-cursor-$SID" 2>/dev/null)" "22"
+assert_eq "H10: the cursor file is named for the session" "$(cat "$H/.um/state/stop-cursor-$SID" 2>/dev/null)" "23"
 
 H=$(fresh_home h10b)
 reset_calls

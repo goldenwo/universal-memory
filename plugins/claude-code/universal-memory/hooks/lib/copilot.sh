@@ -28,8 +28,7 @@
 #   initialPrompt      → prompt, only when it is a string with non-blank text
 #   stop_hook_active   → stop_hook_active, only when true (agentStop already
 #                        sends this one in snake_case)
-#   reason             → reason (sessionEnd)
-# Nothing else is copied.
+# Nothing else is copied: sessionEnd's reason, for one, is read by no hook.
 
 _um_cop_python() {
   if [ -n "${PY:-}" ]; then printf '%s\n' "$PY"; return 0; fi
@@ -64,9 +63,6 @@ if isinstance(prompt, str) and prompt.strip():
     out["prompt"] = prompt
 if d.get("stop_hook_active") is True:
     out["stop_hook_active"] = True
-reason = d.get("reason")
-if isinstance(reason, str) and reason:
-    out["reason"] = reason
 print(json.dumps(out))
 ' 2>/dev/null
 }

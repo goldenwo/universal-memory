@@ -55,13 +55,14 @@ _PLUGIN="universal-memory@universal-memory"
 _MARKETPLACE="${UM_PLUGIN_MARKETPLACE:-goldenwo/universal-memory}"
 _COPILOT_HOME="${COPILOT_HOME:-$HOME/.copilot}"
 
-# A local folder is handed to copilot (a Windows program on Windows) in its
-# native form; Copilot lists it back that way.
+# A local folder is handed to copilot (a Windows program on Windows) as an
+# absolute path in its native form; Copilot lists it back that way.
 _SOURCE="$_MARKETPLACE"
 _LOCAL=0
 if [ -d "$_MARKETPLACE" ]; then
   _LOCAL=1
-  if command -v cygpath >/dev/null 2>&1; then _SOURCE=$(cygpath -w "$_MARKETPLACE"); fi
+  _SOURCE=$(cd "$_MARKETPLACE" && pwd)
+  if command -v cygpath >/dev/null 2>&1; then _SOURCE=$(cygpath -w "$_SOURCE"); fi
 fi
 
 _print_commands() {
@@ -69,10 +70,11 @@ _print_commands() {
   warn "  copilot plugin install $_PLUGIN"
 }
 
-# _norm <source> — a source as compared: no "Kind: " prefix, forward slashes,
-# no trailing slash, lower case.
+# _norm <source> — a source as compared: no "Kind: " prefix, a GitHub URL as
+# owner/repo, forward slashes, no trailing slash or .git, lower case.
 _norm() {
-  printf '%s' "$1" | sed -e 's/^[A-Za-z]*: //' -e 's#\\#/#g' -e 's#/*$##' | tr '[:upper:]' '[:lower:]'
+  printf '%s' "$1" | sed -E -e 's/^[A-Za-z]+: //' -e 's#^https?://github\.com/##' -e 's#\\#/#g' -e 's#/*$##' -e 's#\.git$##' \
+    | tr '[:upper:]' '[:lower:]'
 }
 
 if ! command -v copilot >/dev/null 2>&1; then
@@ -117,20 +119,39 @@ fi
 copilot plugin install "$_PLUGIN" </dev/null >/dev/null \
   || fail "copilot plugin install $_PLUGIN failed. Run it again by hand to see why."
 
+# What `copilot plugin list` says, in three states (as install-plugin-antigravity.sh):
+#   yes      a "universal-memory@universal-memory (vX)" entry
+#   no       "No plugins installed." or only other "name@marketplace (" entries:
+#            the install said yes and the list says no, which is a failure
+#   unknown  the call failed or printed something else. Said, not failed: as far
+#            as anyone knows the plugin is installed, and install.sh stops on a
+#            failure here.
+_listed="unknown"
 _installed=""
 if _list_out=$(copilot plugin list </dev/null 2>/dev/null); then
   _installed=$(printf '%s\n' "$_list_out" | grep -o "$_PLUGIN ([^)]*)" | head -1 || true)
+  if [ -n "$_installed" ]; then
+    _listed="yes"
+  elif printf '%s\n' "$_list_out" | grep -q -e '^No plugins installed' -e '[^[:space:]]@[^[:space:]]* ('; then
+    _listed="no"
+  fi
 fi
-if [ -z "$_installed" ]; then
+if [ "$_listed" = "no" ]; then
   warn "copilot plugin install reported success, but \`copilot plugin list\` does not show universal-memory. To see what Copilot has, and to try again:"
   warn "  copilot plugin list"
   warn "  copilot plugin install $_PLUGIN"
   exit 1
 fi
-ok "GitHub Copilot plugin installed: $_installed."
+if [ "$_listed" = "yes" ]; then
+  ok "GitHub Copilot plugin installed: $_installed."
+else
+  ok "GitHub Copilot plugin installed."
+  warn "Could not confirm it: \`copilot plugin list\` gave no answer this script recognises. \`copilot plugin list\` shows what Copilot has."
+fi
 ok "It takes effect in the next copilot session; there is nothing to approve."
 
-if [ ! -s "$HOME/.um/endpoint" ]; then
+# HOME may be unset when COPILOT_HOME is set; the address then cannot be checked.
+if [ -n "${HOME:-}" ] && [ ! -s "$HOME/.um/endpoint" ]; then
   warn "No server address is saved yet (~/.um/endpoint is missing). Turns will be sent to http://localhost:6335, but no project state or memory will be injected until one is saved. Save it with:"
   warn "  bash installer/install.sh --remote <server URL>     (http://localhost:6335 for a server on this machine)"
 fi

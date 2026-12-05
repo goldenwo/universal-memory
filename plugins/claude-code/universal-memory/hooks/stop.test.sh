@@ -1396,13 +1396,13 @@ assert_eq "S37: body4 role=assistant" "$(body_field 4 role)" "assistant"
 S37_ALL=$(cat "$CAP_DIR"/body_* 2>/dev/null)
 for marker in INJECTED-STATE-MARKER TRANSFORMED-MARKER SYSTEM-PROMPT-MARKER COMMENTARY-MARKER \
               TOOL-RESULT-MARKER REASONING-MARKER SKILL-MARKER AUTOPILOT-MARKER SUBAGENT-MARKER \
-              MODEL-MARKER current_datetime; do
+              MODEL-MARKER NOPHASE-TOOL-MARKER current_datetime; do
   assert_not_contains "S37: $marker reaches no POST body" "$S37_ALL" "$marker"
 done
 
 CURSOR_FILE="$H/.um/state/stop-cursor-$SID"
 assert_file_exists "S37: cursor file created" "$CURSOR_FILE"
-assert_eq "S37: cursor at transcript end (22 lines)" "$(cat "$CURSOR_FILE" 2>/dev/null)" "22"
+assert_eq "S37: cursor at transcript end (23 lines)" "$(cat "$CURSOR_FILE" 2>/dev/null)" "23"
 assert_contains "S37: hook.log records posted" "$(cat "$H/.um/hook.log" 2>/dev/null)" "posted http=200 n=4"
 
 # ===========================================================================
@@ -1414,7 +1414,7 @@ run_stop "$H" "$STDIN"
 assert_eq "S38: exit 0" "$RUN_EXIT" "0"
 assert_eq "S38: zero append-turn POSTs on the unchanged transcript" "$(append_post_count)" "0"
 assert_eq "S38: exactly one anomaly self-report" "$(signal_post_count)" "1"
-assert_eq "S38: cursor unchanged" "$(cat "$CURSOR_FILE" 2>/dev/null)" "22"
+assert_eq "S38: cursor unchanged" "$(cat "$CURSOR_FILE" 2>/dev/null)" "23"
 assert_contains "S38: stalled reason logged" "$(cat "$H/.um/hook.log" 2>/dev/null)" "skip=empty-delta-stalled signal=sent"
 
 # ===========================================================================
@@ -1430,7 +1430,7 @@ assert_eq "S39: exit 0" "$RUN_EXIT" "0"
 assert_eq "S39: 2 append-turn POSTs (fixture lines 15,21)" "$(append_post_count)" "2"
 assert_eq "S39: body1 the resumed prompt" "$(body_field 1 content)" "Great, now also add a unit test for the missing-file guard."
 assert_eq "S39: body2 the resumed reply" "$(body_field 2 content)" "Added the test."
-assert_eq "S39: cursor at transcript end" "$(cat "$H/.um/state/stop-cursor-$SID" 2>/dev/null)" "22"
+assert_eq "S39: cursor at transcript end" "$(cat "$H/.um/state/stop-cursor-$SID" 2>/dev/null)" "23"
 
 # ===========================================================================
 # S40: a delta of only hook.* and tool.* records ⇒ filtered, with a signal
@@ -1448,7 +1448,7 @@ assert_eq "S40: exit 0" "$RUN_EXIT" "0"
 assert_eq "S40: zero append-turn POSTs" "$(append_post_count)" "0"
 assert_eq "S40: exactly one anomaly self-report" "$(signal_post_count)" "1"
 assert_contains "S40: filtered reason logged" "$(cat "$H/.um/hook.log" 2>/dev/null)" "skip=empty-delta-filtered signal=sent"
-assert_eq "S40: cursor advances past the records" "$(cat "$H/.um/state/stop-cursor-$SID" 2>/dev/null)" "25"
+assert_eq "S40: cursor advances past the records" "$(cat "$H/.um/state/stop-cursor-$SID" 2>/dev/null)" "26"
 
 # ===========================================================================
 # Summary

@@ -20,3 +20,4 @@
 {"type": "model.message", "data": {"role": "assistant", "content": "MODEL-MARKER raw model message"}, "id": "e20", "timestamp": "2026-12-02T23:30:46.000Z", "parentId": "e19"}
 {"type": "assistant.message", "data": {"messageId": "a5", "model": "gpt-4.1", "content": "Added the test.", "toolRequests": [], "interactionId": "i2", "turnId": "0"}, "id": "e21", "timestamp": "2026-12-02T23:30:47.266Z", "parentId": "e20"}
 {"type": "assistant.turn_end", "data": {"turnId": "0"}, "id": "e22", "timestamp": "2026-12-02T23:30:47.300Z", "parentId": "e21"}
+{"type": "assistant.message", "data": {"messageId": "a6", "model": "claude-stub", "content": "NOPHASE-TOOL-MARKER Let me check the loader first.", "toolRequests": [{"toolCallId": "t3", "name": "view"}], "interactionId": "i3", "turnId": "0"}, "id": "e23", "timestamp": "2026-12-02T23:30:48.000Z", "parentId": "e22"}

@@ -104,7 +104,10 @@ case "\$*" in
     : > "\$st/installed"; echo "Installed 2 skills"; exit 0 ;;
   "plugin list")
     rc="\${UM_TEST_COP_LIST_RC:-0}"; [ "\$rc" -eq 0 ] || exit "\$rc"
-    if [ -f "\$st/installed" ] && [ "\${UM_TEST_COP_LIST_HIDES:-0}" != 1 ]; then
+    if [ "\${UM_TEST_COP_LIST_OTHER_FORMAT:-0}" = 1 ]; then
+      echo "PLUGIN            VERSION  STATE"
+      echo "universal-memory  1.31.1   on"
+    elif [ -f "\$st/installed" ] && [ "\${UM_TEST_COP_LIST_HIDES:-0}" != 1 ]; then
       echo "Installed plugins:"
       echo "  • universal-memory@universal-memory (v1.31.1) (enabled)"
     else
@@ -127,6 +130,10 @@ new_case() {
   mkdir -p "$T/home/.um" "$T/copilothome" "$T/localappdata" "$T/bin"
   printf 'http://127.0.0.1:6335\n' > "$T/home/.um/endpoint"
 }
+
+# in_dir <dir> <command...> — run a command from another working directory.
+# shellcheck disable=SC2317,SC2329  # invoked indirectly through _tx_capture
+in_dir() { (cd "$1" && shift && "$@"); }
 
 # run_cop [env_var=val ...] — the installer with the fake first on PATH.
 # shellcheck disable=SC2317,SC2329  # invoked indirectly through _tx_capture
@@ -189,6 +196,23 @@ plugin install universal-memory@universal-memory
 plugin list"
 assert_contains "N2B: says which source it replaced" "$TX_OUT_N2B" 'C:\somewhere\else'
 
+# ─── N2D: the same GitHub repository written as a URL is not a switch ────────
+echo ""
+echo "=== N2D: source given as a GitHub URL, registered as owner/repo: update, no switch ==="
+for url in https://github.com/goldenwo/universal-memory https://github.com/goldenwo/universal-memory.git; do
+  new_case n2d; make_fakecopilot "$T/bin"
+  printf 'GitHub: goldenwo/universal-memory' > "$T/bin/state/mkt"; : > "$T/bin/state/installed"
+  _tx_capture N2D run_cop UM_PLUGIN_MARKETPLACE="$url"
+  _dump_on_fail N2D
+  assert_exit_zero "N2D: $url exits 0" "$TX_EXIT_N2D"
+  assert_eq "N2D: $url updates, never removes" "$(calls_of "$T/bin")" \
+"plugin marketplace list
+plugin marketplace update universal-memory
+plugin install universal-memory@universal-memory
+plugin list"
+  rm -rf "$T"
+done
+
 # ─── N2C: a failing marketplace update only warns ────────────────────────────
 echo ""
 echo "=== N2C: marketplace update fails: warn, install from the copy on disk ==="
@@ -234,6 +258,25 @@ new_case n4b; make_fakecopilot "$T/bin"
 _tx_capture N4B run_cop UM_TEST_COP_LIST_HIDES=1
 assert_exit_nonzero "N4B: non-zero exit" "$TX_EXIT_N4B"
 assert_contains "N4B: says the list does not show it" "$TX_OUT_N4B" "does not show universal-memory"
+
+# ─── N4C/N4D: a list this script cannot read is said, not failed ─────────────
+# install.sh runs under set -e: a false failure here stops the rest of the
+# install, so only a list that answers "not installed" fails.
+echo ""
+echo "=== N4C: plugin list itself fails after a successful install ==="
+new_case n4c; make_fakecopilot "$T/bin"
+_tx_capture N4C run_cop UM_TEST_COP_LIST_RC=1
+_dump_on_fail N4C
+assert_exit_zero "N4C: exits 0" "$TX_EXIT_N4C"
+assert_contains "N4C: says it could not confirm" "$TX_OUT_N4C" "Could not confirm it"
+assert_not_contains "N4C: does not claim the list hides it" "$TX_OUT_N4C" "does not show universal-memory"
+echo ""
+echo "=== N4D: plugin list prints a format this script does not know ==="
+new_case n4d; make_fakecopilot "$T/bin"
+_tx_capture N4D run_cop UM_TEST_COP_LIST_OTHER_FORMAT=1
+_dump_on_fail N4D
+assert_exit_zero "N4D: exits 0" "$TX_EXIT_N4D"
+assert_contains "N4D: says it could not confirm" "$TX_OUT_N4D" "Could not confirm it"
 
 # ─── N5: Copilot absent ──────────────────────────────────────────────────────
 echo ""
@@ -281,6 +324,22 @@ assert_eq "N7: a re-run on the same folder neither updates nor switches" "$(call
 plugin install universal-memory@universal-memory
 plugin list"
 
+# ─── N7C: a relative folder is handed over, and compared, as absolute ────────
+echo ""
+echo "=== N7C: UM_PLUGIN_MARKETPLACE is a relative folder ==="
+new_case n7c; make_fakecopilot "$T/bin"; mkdir -p "$T/checkout"
+SRC_N7C=$(native "$T/checkout")
+_tx_capture N7C in_dir "$T" run_cop UM_PLUGIN_MARKETPLACE=checkout
+_dump_on_fail N7C
+assert_exit_zero "N7C: exits 0" "$TX_EXIT_N7C"
+assert_contains "N7C: the absolute folder is the source" "$(calls_of "$T/bin")" "plugin marketplace add $SRC_N7C"
+: > "$T/bin/copilot.calls"
+_tx_capture N7D in_dir "$T" run_cop UM_PLUGIN_MARKETPLACE=checkout
+assert_eq "N7C: a re-run from the same folder neither updates nor switches" "$(calls_of "$T/bin")" \
+"plugin marketplace list
+plugin install universal-memory@universal-memory
+plugin list"
+
 # ─── N8: a copilot that reads stdin returns at once ──────────────────────────
 echo ""
 echo "=== N8: every copilot call reads /dev/null ==="
@@ -299,6 +358,15 @@ _tx_capture N9 run_cop
 assert_exit_zero "N9: exits 0" "$TX_EXIT_N9"
 assert_contains "N9: the warning" "$TX_OUT_N9" "No server address is saved yet (~/.um/endpoint is missing)"
 assert_contains "N9: the install still ran" "$(calls_of "$T/bin")" "plugin install universal-memory@universal-memory"
+
+# ─── N9B: HOME unset, COPILOT_HOME set: the install completes ────────────────
+echo ""
+echo "=== N9B: HOME unset with COPILOT_HOME set ==="
+new_case n9b; make_fakecopilot "$T/bin"
+_tx_capture N9B env -u HOME PATH="$T/bin:/usr/bin:/bin" COPILOT_HOME="$T/copilothome" LOCALAPPDATA="$T/localappdata" bash "$PLUGIN_COPILOT_SH" --yes
+_dump_on_fail N9B
+assert_exit_zero "N9B: exits 0" "$TX_EXIT_N9B"
+assert_not_contains "N9B: no unbound-variable error" "$TX_OUT_N9B" "unbound variable"
 
 # ─── N10: the caller's COPILOT_HOME reaches copilot unchanged ────────────────
 echo ""

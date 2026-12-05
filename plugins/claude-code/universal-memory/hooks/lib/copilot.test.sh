@@ -12,7 +12,7 @@
 #   C3. cwd missing, blank or not a string ⇒ rc 2, empty output (no hook may
 #       fall back to the plugin-root working directory Copilot runs it in).
 #   C4. initialPrompt absent, empty, blank or not a string ⇒ no prompt key;
-#       stop_hook_active copied only when true; reason copied.
+#       stop_hook_active copied only when true.
 #   C5. um_cop_inject joins the context of several hook outputs into ONE
 #       top-level additionalContext (the only form Copilot hands the model);
 #       nothing to inject ⇒ {}.
@@ -96,8 +96,7 @@ assert_eq "C1: agentStop rc 0" "$RC" "0"
 assert_eq "C1: transcript_path" "$(field "$OUT" transcript_path)" "C:\\Users\\someone\\.copilot\\session-state\\$SID\\events.jsonl"
 assert_eq "C1: agentStop gives exactly three fields" "$(keys "$OUT")" "cwd,session_id,transcript_path"
 translate "{\"sessionId\":\"$SID\",\"timestamp\":1796262638385,\"cwd\":\"/home/u/p\",\"reason\":\"user_exit\"}"
-assert_eq "C1: sessionEnd reason" "$(field "$OUT" reason)" "user_exit"
-assert_eq "C1: sessionEnd gives exactly three fields" "$(keys "$OUT")" "cwd,reason,session_id"
+assert_eq "C1: sessionEnd gives exactly two fields (reason is read by nothing, so not copied)" "$(keys "$OUT")" "cwd,session_id"
 
 echo "=== C2: not a JSON object ==="
 for bad in 'not json at all' '["a","b"]' '"just a string"' '{"sessionId":'; do

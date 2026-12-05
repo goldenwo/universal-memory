@@ -338,7 +338,10 @@ with fh:
         # words or the final answer are dropped: a user.message with a source
         # (hidden skill text, an inter-agent prompt) or from autopilot, and a
         # reply from a sub-agent or in a phase other than final_answer. A
-        # shape nobody has measured yields LESS text, never more.
+        # reply with no phase (the shape a non-GitHub backend was seen to
+        # send) counts only when it requests no tool: one that does is
+        # commentary before the tool call. A shape nobody has measured yields
+        # LESS text, never more.
         t = e.get("type")
         if isinstance(t, str) and "." in t:
             d = e.get("data")
@@ -350,6 +353,8 @@ with fh:
                 role = "user"
             elif t == "assistant.message":
                 if d.get("parentToolCallId") or d.get("phase") not in (None, "final_answer"):
+                    continue
+                if d.get("phase") is None and d.get("toolRequests"):
                     continue
                 role = "assistant"
             else:
