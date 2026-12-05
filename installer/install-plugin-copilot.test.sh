@@ -247,6 +247,35 @@ assert_exit_nonzero "N3B: non-zero exit" "$TX_EXIT_N3B"
 assert_contains "N3B: gives the command to re-run" "$TX_OUT_N3B" "copilot plugin marketplace remove universal-memory"
 assert_not_contains "N3B: no add after a failed remove" "$(calls_of "$T/bin")" "plugin marketplace add"
 
+# ─── N3C-N3E: a marketplace list that fails; an add that fails mid-switch ─────
+echo ""
+echo "=== N3C: marketplace list fails, universal-memory already registered: install anyway ==="
+new_case n3c; make_fakecopilot "$T/bin"
+printf 'GitHub: goldenwo/universal-memory' > "$T/bin/state/mkt"; : > "$T/bin/state/installed"
+_tx_capture N3C run_cop UM_TEST_COP_MKT_LIST_RC=1
+_dump_on_fail N3C
+assert_exit_zero "N3C: exits 0" "$TX_EXIT_N3C"
+assert_contains "N3C: the install still ran" "$(calls_of "$T/bin")" "plugin install universal-memory@universal-memory"
+assert_not_contains "N3C: never removes on an unread list" "$(calls_of "$T/bin")" "plugin marketplace remove"
+echo ""
+echo "=== N3D: marketplace list fails, nothing registered: add, install ==="
+new_case n3d; make_fakecopilot "$T/bin"
+_tx_capture N3D run_cop UM_TEST_COP_MKT_LIST_RC=1
+_dump_on_fail N3D
+assert_exit_zero "N3D: exits 0" "$TX_EXIT_N3D"
+assert_eq "N3D: add, install, list" "$(calls_of "$T/bin")" \
+"plugin marketplace list
+plugin marketplace add goldenwo/universal-memory
+plugin install universal-memory@universal-memory
+plugin list"
+echo ""
+echo "=== N3E: add fails after a switch removed the old source: says how to put it back ==="
+new_case n3e; make_fakecopilot "$T/bin"
+printf 'GitHub: someone/fork' > "$T/bin/state/mkt"
+_tx_capture N3E run_cop UM_TEST_COP_MKT_ADD_RC=1
+assert_exit_nonzero "N3E: non-zero exit" "$TX_EXIT_N3E"
+assert_contains "N3E: names the removed source and how to restore it" "$TX_OUT_N3E" "copilot plugin marketplace add someone/fork"
+
 # ─── N4: a failing install ───────────────────────────────────────────────────
 echo ""
 echo "=== N4: plugin install fails ==="

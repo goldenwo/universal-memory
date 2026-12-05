@@ -69,8 +69,11 @@ if [ -n "${UM_PLUGIN_MARKETPLACE:-}" ] && [ -d "$_MARKETPLACE" ]; then
   fi
   _LOCAL=1
   # CDPATH= : an exported CDPATH makes cd print its target and may send it elsewhere.
-  _SOURCE=$(CDPATH='' cd -- "$_MARKETPLACE" && pwd)
-  if command -v cygpath >/dev/null 2>&1; then _SOURCE=$(cygpath -w "$_SOURCE"); fi
+  _SOURCE=$(CDPATH='' cd -- "$_MARKETPLACE" && pwd) \
+    || fail "Cannot enter UM_PLUGIN_MARKETPLACE=$_MARKETPLACE. Nothing was changed."
+  if command -v cygpath >/dev/null 2>&1; then
+    _SOURCE=$(cygpath -w "$_SOURCE") || fail "cygpath could not convert $_SOURCE. Nothing was changed."
+  fi
 fi
 
 _print_commands() {
@@ -98,14 +101,23 @@ fi
 info "Registering the plugin with GitHub Copilot (marketplace: $_SOURCE)..."
 
 # The registered universal-memory marketplace, as listed: "GitHub: owner/repo"
-# or "Local: <path>". Empty when there is none or the list fails; then the add
-# below says what is wrong.
+# or "Local: <path>"; empty when there is none. When the list itself fails, what
+# is registered is unknown: the add is tried, and a failed add (most likely
+# "already registered") only warns, so the install below decides. Nothing is
+# ever removed on an unread list.
 _listed=""
+_mkt_known=1
 if _mkt_out=$(copilot plugin marketplace list </dev/null 2>/dev/null); then
   _listed=$(printf '%s\n' "$_mkt_out" | sed -n 's/^[[:space:]]*[^[:space:]]* universal-memory (\(.*\))[[:space:]]*$/\1/p' | head -1)
+else
+  _mkt_known=0
+  warn "copilot plugin marketplace list failed; trying the add, then the install."
 fi
 
-if [ -z "$_listed" ]; then
+if [ "$_mkt_known" -eq 0 ]; then
+  copilot plugin marketplace add "$_SOURCE" </dev/null >/dev/null \
+    || warn "copilot plugin marketplace add $_SOURCE failed (it may already be registered); installing from what Copilot has."
+elif [ -z "$_listed" ]; then
   copilot plugin marketplace add "$_SOURCE" </dev/null >/dev/null \
     || fail "copilot plugin marketplace add $_SOURCE failed. Run it again by hand to see why, then: copilot plugin install $_PLUGIN"
 elif [ "$(_norm "$_listed")" = "$(_norm "$_SOURCE")" ]; then
@@ -121,7 +133,7 @@ else
   copilot plugin marketplace remove universal-memory </dev/null >/dev/null \
     || fail "copilot plugin marketplace remove universal-memory failed. To finish by hand: copilot plugin marketplace remove universal-memory, then copilot plugin marketplace add $_SOURCE, then copilot plugin install $_PLUGIN"
   copilot plugin marketplace add "$_SOURCE" </dev/null >/dev/null \
-    || fail "copilot plugin marketplace add $_SOURCE failed. Run it again by hand to see why, then: copilot plugin install $_PLUGIN"
+    || fail "copilot plugin marketplace add $_SOURCE failed, after the old one was removed. Run it again by hand to see why, then: copilot plugin install $_PLUGIN. To put back what was there instead: copilot plugin marketplace add $(printf '%s' "$_listed" | sed -E 's/^[A-Za-z]+: //'), then copilot plugin install $_PLUGIN"
 fi
 
 copilot plugin install "$_PLUGIN" </dev/null >/dev/null \
