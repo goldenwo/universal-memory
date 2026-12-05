@@ -131,13 +131,15 @@ copilot plugin install "$_PLUGIN" </dev/null >/dev/null \
 _listed="unknown"
 _installed=""
 _entry_re='^[[:space:]]*[^[:space:][:alnum:]]+ [^[:space:]@]+@[^[:space:]]+ \('
+# The bullet is UTF-8 bytes; read as bytes (LC_ALL=C) each is neither space nor
+# alphanumeric, whatever the locale. In Latin-1 its first byte is a letter.
 if _list_out=$(copilot plugin list </dev/null 2>/dev/null); then
-  _installed=$(printf '%s\n' "$_list_out" | grep -E "^[[:space:]]*[^[:space:][:alnum:]]+ $_PLUGIN \(" | head -1 \
-    | sed -E 's/^[[:space:]]*[^[:space:][:alnum:]]+ //' || true)
+  _installed=$(printf '%s\n' "$_list_out" | LC_ALL=C grep -E "^[[:space:]]*[^[:space:][:alnum:]]+ $_PLUGIN \(" | head -1 \
+    | LC_ALL=C sed -E 's/^[[:space:]]*[^[:space:][:alnum:]]+ //' || true)
   if [ -n "$_installed" ]; then
     _listed="yes"
   elif ! printf '%s\n' "$_list_out" | grep -qF "$_PLUGIN" \
-    && printf '%s\n' "$_list_out" | grep -qE -e '^[[:space:]]*No plugins installed' -e "$_entry_re"; then
+    && printf '%s\n' "$_list_out" | LC_ALL=C grep -qE -e '^[[:space:]]*No plugins installed' -e "$_entry_re"; then
     _listed="no"
   fi
 fi

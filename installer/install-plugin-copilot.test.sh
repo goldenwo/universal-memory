@@ -311,6 +311,14 @@ assert_exit_zero "N4H: exits 0" "$TX_EXIT_N4H"
 assert_contains "N4H: gives the enable command" "$TX_OUT_N4H" "copilot plugin enable universal-memory@universal-memory"
 assert_not_contains "N4H: does not say it takes effect" "$TX_OUT_N4H" "It takes effect in the next copilot session"
 assert_not_contains "N4H: never enables it itself" "$(calls_of "$T/bin")" "plugin enable"
+# The bullet is UTF-8 bytes; a Latin-1 locale reads its first byte as a letter.
+# (Has teeth where the locale exists; elsewhere it runs as C and passes.)
+new_case n4i; make_fakecopilot "$T/bin"
+_tx_capture N4I run_cop LC_ALL=en_US.ISO-8859-1 UM_TEST_COP_LIST_TEXT="Installed plugins:
+  • universal-memory@universal-memory (v1.31.1) (disabled)"
+_dump_on_fail N4I
+assert_exit_zero "N4I: Latin-1 locale exits 0" "$TX_EXIT_N4I"
+assert_contains "N4I: Latin-1 locale still reads the entry" "$TX_OUT_N4I" "copilot plugin enable universal-memory@universal-memory"
 
 # ─── N5: Copilot absent ──────────────────────────────────────────────────────
 echo ""
