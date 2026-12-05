@@ -159,14 +159,13 @@ if [ -z "$PROJECT" ]; then um_log "skip=guard-failed"; exit 0; fi
 # ---------------------------------------------------------------------------
 STATE_DIR="$HOME/.um/state"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
-for f in "$STATE_DIR"/stop-cursor-*; do
-  [ -f "$f" ] || continue
+# One find for the directory, not one per file: a spawn is ~40 ms on Windows
+# and every host's sessions leave a cursor here (#438 review R7).
+while IFS= read -r -d '' f; do
   sid_part="${f##*/stop-cursor-}"
   [[ "$sid_part" =~ ^[A-Za-z0-9._-]+$ ]] || continue
-  if [ -n "$(find "$f" -maxdepth 0 -mtime +7 2>/dev/null)" ]; then
-    rm -f "$f" 2>/dev/null || true
-  fi
-done
+  rm -f "$f" 2>/dev/null || true
+done < <(find "$STATE_DIR" -maxdepth 1 -type f -name 'stop-cursor-*' -mtime +7 -print0 2>/dev/null)
 
 CURSOR_FILE="$STATE_DIR/stop-cursor-$SESSION_ID"
 CURSOR=""
@@ -317,12 +316,19 @@ total = 0
 with fh:
     for lineno, raw in enumerate(fh, 1):
         total = lineno
+        terminated = raw.endswith("\n")
         raw = raw.strip()
         if not raw:
             continue
         try:
             e = json.loads(raw)
         except json.JSONDecodeError:
+            # Only the last line can lack its newline. Not yet JSON there means
+            # the host is still writing it: leave it out of END so the next
+            # fire reads it whole (#438 review R7).
+            if not terminated:
+                total = lineno - 1
+                break
             continue
         if cursor_n is not None and lineno > cursor_n:
             tail.append(e)

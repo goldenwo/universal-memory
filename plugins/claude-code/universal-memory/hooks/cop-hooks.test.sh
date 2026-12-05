@@ -308,6 +308,11 @@ assert_eq "H2: exit 0" "$RUN_EXIT" "0"
 assert_contains "H2: the captures-OFF banner is injected" "$MSG" "captures are OFF"
 assert_contains "H2: the rubric is injected" "$MSG" "Memory routing"
 assert_not_contains "H2: no state body" "$MSG" "STATE-BODY-MARKER"
+# The probe found no server, so the search cannot succeed either: it would
+# only hold the first prompt for its 10 s limit.
+assert_eq "H2: no search call after an unreachable probe" "$(url_count /api/search)" "0"
+LOG=$(cat "$H/.um/hook.log" 2>/dev/null || true)
+assert_contains "H2: own log line says why" "$LOG" "cop-session-start ok sid=$SID search=skip-unreachable"
 
 echo "=== H3: no endpoint configured ==="
 H=$(fresh_home h3)

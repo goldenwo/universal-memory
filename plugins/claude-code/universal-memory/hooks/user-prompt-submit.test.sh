@@ -572,6 +572,42 @@ printf '\nTest 11: stale counter sweep\n'
 }
 
 # ---------------------------------------------------------------------------
+# Test 11b: the sweep is one find for the directory, not one per file (each
+# spawn is ~40 ms on Windows; every host's sessions add counter files here)
+# ---------------------------------------------------------------------------
+printf '\nTest 11b: stale counter sweep is one find\n'
+{
+  reset_counter
+  write_mock_curl "$(make_search_response_empty)"
+  mkdir -p "$STATE_DIR"
+  for i in 1 2 3 4 5 6 7 8; do
+    printf '3\n' > "$STATE_DIR/prompt-count-old11b-$i"
+    touch -d '10 days ago' "$STATE_DIR/prompt-count-old11b-$i"
+    printf '2\n' > "$STATE_DIR/prompt-count-fresh11b-$i"
+  done
+  real_find=$(command -v find)
+  printf '#!/usr/bin/env bash\necho x >> "%s/find-calls"\nexec "%s" "$@"\n' "$TMPDIR_ROOT" "$real_find" > "$MOCK_BIN/find"
+  chmod +x "$MOCK_BIN/find"
+  rm -f "$TMPDIR_ROOT/find-calls"
+  run_hook "Sweep count prompt" >/dev/null
+  rm -f "$MOCK_BIN/find"
+  finds=$(wc -l < "$TMPDIR_ROOT/find-calls" 2>/dev/null | tr -d ' ')
+  if [ "${finds:-0}" = "1" ]; then
+    pass "T11b: one find for 16 counter files"
+  else
+    fail "T11b: ${finds:-0} find calls for 16 counter files, want 1"
+  fi
+  left=$(find "$STATE_DIR" -name 'prompt-count-old11b-*' | wc -l | tr -d ' ')
+  kept=$(find "$STATE_DIR" -name 'prompt-count-fresh11b-*' | wc -l | tr -d ' ')
+  if [ "$left" = "0" ] && [ "$kept" = "8" ]; then
+    pass "T11b: stale swept, fresh kept"
+  else
+    fail "T11b: left=$left (want 0) kept=$kept (want 8)"
+  fi
+  rm -f "$STATE_DIR"/prompt-count-fresh11b-*
+}
+
+# ---------------------------------------------------------------------------
 # Test 12: ~/.um/endpoint file tier alone configures the hook (spec §4 tier 3)
 # ---------------------------------------------------------------------------
 printf '\nTest 12: endpoint file tier (no env)\n'

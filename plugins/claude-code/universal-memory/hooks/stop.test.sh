@@ -386,6 +386,46 @@ assert_eq "S3: retry body2 = message #3" "$(body_field 2 content)" "s3-3 content
 assert_eq "S3: cursor at transcript end after retry" "$(cat "$CURSOR_FILE" 2>/dev/null)" "3"
 
 # ===========================================================================
+# S3b: a last line still being written (no newline, not yet JSON) is not
+# counted into the cursor, so the next fire reads it whole. A host can append
+# while the stop hook reads (Copilot runs hooks while the user keeps typing).
+# ===========================================================================
+echo "=== S3b: half-written last line is read on the next fire ==="
+H=$(fresh_home s3b)
+FULL="$TMPDIR_ROOT/s3b-full.jsonl"
+TP="$TMPDIR_ROOT/s3b-transcript.jsonl"
+write_transcript "$FULL" 4 "s3b"
+{ head -n 2 "$FULL"; sed -n 3p "$FULL" | head -c 40; } > "$TP"
+STDIN=$(make_stdin "$SID" "$(native_path "$TP")" "$(native_path "$CWD_N")")
+CURSOR_FILE="$H/.um/state/stop-cursor-$SID"
+mkdir -p "$H/.um/state"
+printf '0' > "$CURSOR_FILE"
+reset_calls
+run_stop "$H" "$STDIN"
+assert_eq "S3b: the two whole lines are sent" "$(call_count)" "2"
+assert_eq "S3b: cursor stops before the half-written line" "$(cat "$CURSOR_FILE" 2>/dev/null)" "2"
+cp "$FULL" "$TP"
+reset_calls
+run_stop "$H" "$STDIN"
+assert_eq "S3b: next fire sends the finished line and the one after" "$(call_count)" "2"
+assert_eq "S3b: body1 = the once half-written message" "$(body_field 1 content)" "s3b-3 content"
+assert_eq "S3b: cursor at transcript end" "$(cat "$CURSOR_FILE" 2>/dev/null)" "4"
+
+# S3c: a whole last record with no trailing newline still counts (only a line
+# that is not yet JSON is held back).
+echo "=== S3c: whole last record without a newline is read ==="
+H=$(fresh_home s3c)
+write_transcript "$FULL" 2 "s3c"
+printf '%s' "$(cat "$FULL")" > "$TP"
+CURSOR_FILE="$H/.um/state/stop-cursor-$SID"
+mkdir -p "$H/.um/state"
+printf '0' > "$CURSOR_FILE"
+reset_calls
+run_stop "$H" "$STDIN"
+assert_eq "S3c: both records sent" "$(call_count)" "2"
+assert_eq "S3c: cursor at transcript end" "$(cat "$CURSOR_FILE" 2>/dev/null)" "2"
+
+# ===========================================================================
 # S4: Delta-cap — 8 new eligible messages ⇒ 6 POSTs + remainder next fire
 # ===========================================================================
 echo "=== S4: delta-cap (max 6 per fire) ==="
@@ -545,6 +585,39 @@ run_stop "$H" "$STDIN"
 assert_file_missing "S10: >7d-old cursor swept" "$OLD_CURSOR"
 assert_file_exists  "S10: fresh cursor kept" "$FRESH_CURSOR"
 assert_file_exists  "S10: invalid-named old file untouched (glob guard)" "$INVALID_OLD"
+
+# S10b: the sweep's cost does not grow with the number of cursor files: one
+# find for the whole directory, not one per file (~40 ms a spawn on Windows,
+# and every host's sessions add cursor files to the same directory).
+echo "=== S10b: cursor age sweep is one find, whatever the file count ==="
+H=$(fresh_home s10b)
+mkdir -p "$H/.um/state"
+for i in 1 2 3 4 5 6 7 8; do
+  printf '5' > "$H/.um/state/stop-cursor-old-$i";   touch -d "@$OLD_TS" "$H/.um/state/stop-cursor-old-$i"
+  printf '5' > "$H/.um/state/stop-cursor-fresh-$i"
+done
+FIND_BIN="$TMPDIR_ROOT/s10b-find-bin"
+mkdir -p "$FIND_BIN"
+REAL_FIND=$(command -v find)
+printf '#!/usr/bin/env bash\necho x >> "%s/find-calls"\nexec "%s" "$@"\n' "$TMPDIR_ROOT" "$REAL_FIND" > "$FIND_BIN/find"
+chmod +x "$FIND_BIN/find"
+rm -f "$TMPDIR_ROOT/find-calls"
+TP="$TMPDIR_ROOT/s10b-transcript.jsonl"
+write_transcript "$TP" 1 "s10b"
+STDIN=$(make_stdin "$SID" "$(native_path "$TP")" "$(native_path "$CWD_N")")
+reset_calls
+RUN_EXIT=0
+RUN_OUT=$(HOME="$H" PATH="$FIND_BIN:$MOCK_BIN:$PATH" \
+  UM_SERVER_URL="http://mock.example:6335" \
+  UM_TOKEN_FILE="$H/.um/auth-token" \
+  bash "$STOP" <<< "$STDIN" 2>&1) || RUN_EXIT=$?
+S10B_FINDS=$(wc -l < "$TMPDIR_ROOT/find-calls" 2>/dev/null | tr -d ' ')
+assert_eq "S10b: exit 0" "$RUN_EXIT" "0"
+assert_eq "S10b: one find for 16 cursor files" "${S10B_FINDS:-0}" "1"
+S10B_LEFT=$(find "$H/.um/state" -name 'stop-cursor-old-*' | wc -l | tr -d ' ')
+assert_eq "S10b: every >7d-old cursor swept" "$S10B_LEFT" "0"
+S10B_KEPT=$(find "$H/.um/state" -name 'stop-cursor-fresh-*' | wc -l | tr -d ' ')
+assert_eq "S10b: every fresh cursor kept" "$S10B_KEPT" "8"
 
 # ===========================================================================
 # S11: stop_hook_active=true ⇒ exit 0, zero POSTs

@@ -58,18 +58,31 @@ esac
 
 # stderr is dropped: the inner hooks print an operator banner there, and the
 # same warning is already inside the injected context.
-STATE_OUT=$(printf '%s' "$TRANSLATED" | bash "$SCRIPT_DIR/session-start.sh" 2>/dev/null) || true
+# session-start.sh writes its write-path probe result to UM_COP_PROBE_FILE.
+PROBE_FILE=$(mktemp 2>/dev/null) || PROBE_FILE=""
+STATE_OUT=$(printf '%s' "$TRANSLATED" | UM_COP_PROBE_FILE="$PROBE_FILE" bash "$SCRIPT_DIR/session-start.sh" 2>/dev/null) || true
+PROBE_CODE=""
+if [ -n "$PROBE_FILE" ]; then
+  PROBE_CODE=$(cat "$PROBE_FILE" 2>/dev/null) || PROBE_CODE=""
+  rm -f "$PROBE_FILE" 2>/dev/null || true
+fi
 
 # Only with a prompt. user-prompt-submit.sh falls back to its raw stdin when
 # it finds no prompt field, so a promptless input would itself be sent to
-# /api/search as the query, local paths included.
+# /api/search as the query, local paths included. Not when the probe could
+# not connect (000): the search cannot succeed either, and Copilot holds the
+# first prompt for this hook, so it would only add its 10 s limit. The
+# unreachable banner is already in STATE_OUT.
 SEARCH_OUT=""
-if um_cop_has_prompt "$TRANSLATED"; then
+SEARCH_NOTE=""
+if [ "$PROBE_CODE" = "000" ]; then
+  SEARCH_NOTE=" search=skip-unreachable"
+elif um_cop_has_prompt "$TRANSLATED"; then
   SEARCH_OUT=$(printf '%s' "$TRANSLATED" | bash "$SCRIPT_DIR/user-prompt-submit.sh" 2>/dev/null) || true
 fi
 
 INJECT=$(printf '%s\n%s\n' "$STATE_OUT" "$SEARCH_OUT" | um_cop_inject) || INJECT=""
 [ -z "$INJECT" ] || OUT="$INJECT"
 
-um_log "ok sid=$(um_cop_sid "$TRANSLATED")"
+um_log "ok sid=$(um_cop_sid "$TRANSLATED")$SEARCH_NOTE"
 exit 0

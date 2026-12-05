@@ -264,6 +264,12 @@ case "$PROBE_CODE" in
     um_log "probe error=http-$UM_API_HTTP_CODE"
     ;;
 esac
+# Copilot's entry script (cop-session-start.sh) runs the first-prompt search in
+# the same hook, right after this one; it names a file here to learn the probe
+# result and skip a search that cannot connect. Unset for every other host.
+if [ -n "${UM_COP_PROBE_FILE:-}" ]; then
+  printf '%s\n' "$PROBE_CODE" > "$UM_COP_PROBE_FILE" 2>/dev/null || true
+fi
 case "$PROBE_CODE" in
   cached) ;;
   400 | 2[0-9][0-9]) { mkdir -p "${PROBE_CACHE%/*}" && : > "$PROBE_CACHE"; } 2>/dev/null || true ;;
