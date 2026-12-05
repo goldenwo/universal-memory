@@ -20,8 +20,9 @@
 #
 # Two guarantees, both pinned by cop-hooks.test.sh:
 #   - ALWAYS exit 0 with one line of JSON, whatever the inner hooks do.
-#   - ONE log line of its own per run (`cop-session-start ok sid=<id>` or
-#     `cop-session-start skip=<reason>`). The inner hooks log under their own
+#   - ONE log line of its own per run (`cop-session-start ok sid=<id>`, with
+#     ` search=skip-unreachable` appended when the server could not be
+#     reached, or `cop-session-start skip=<reason>`). The inner hooks log under their own
 #     names, the same lines Claude Code writes on the same machine; this line
 #     is what tells the hosts apart in ~/.um/hook.log.
 
