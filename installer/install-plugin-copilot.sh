@@ -61,7 +61,8 @@ _SOURCE="$_MARKETPLACE"
 _LOCAL=0
 if [ -d "$_MARKETPLACE" ]; then
   _LOCAL=1
-  _SOURCE=$(cd "$_MARKETPLACE" && pwd)
+  # CDPATH= : an exported CDPATH makes cd print its target and may send it elsewhere.
+  _SOURCE=$(CDPATH='' cd -- "$_MARKETPLACE" && pwd)
   if command -v cygpath >/dev/null 2>&1; then _SOURCE=$(cygpath -w "$_SOURCE"); fi
 fi
 
@@ -120,19 +121,23 @@ copilot plugin install "$_PLUGIN" </dev/null >/dev/null \
   || fail "copilot plugin install $_PLUGIN failed. Run it again by hand to see why."
 
 # What `copilot plugin list` says, in three states (as install-plugin-antigravity.sh):
-#   yes      a "universal-memory@universal-memory (vX)" entry
-#   no       "No plugins installed." or only other "name@marketplace (" entries:
-#            the install said yes and the list says no, which is a failure
+#   yes      a "  • universal-memory@universal-memory (vX) (enabled)" entry
+#   no       universal-memory appears nowhere, and the list says "No plugins
+#            installed." or holds other "  • name@marketplace (" entries: the
+#            install said yes and the list says no, which is a failure
 #   unknown  the call failed or printed something else. Said, not failed: as far
 #            as anyone knows the plugin is installed, and install.sh stops on a
 #            failure here.
 _listed="unknown"
 _installed=""
+_entry_re='^[[:space:]]*[^[:space:][:alnum:]]+ [^[:space:]@]+@[^[:space:]]+ \('
 if _list_out=$(copilot plugin list </dev/null 2>/dev/null); then
-  _installed=$(printf '%s\n' "$_list_out" | grep -o "$_PLUGIN ([^)]*)" | head -1 || true)
+  _installed=$(printf '%s\n' "$_list_out" | grep -E "^[[:space:]]*[^[:space:][:alnum:]]+ $_PLUGIN \(" | head -1 \
+    | sed -E 's/^[[:space:]]*[^[:space:][:alnum:]]+ //' || true)
   if [ -n "$_installed" ]; then
     _listed="yes"
-  elif printf '%s\n' "$_list_out" | grep -q -e '^No plugins installed' -e '[^[:space:]]@[^[:space:]]* ('; then
+  elif ! printf '%s\n' "$_list_out" | grep -qF "$_PLUGIN" \
+    && printf '%s\n' "$_list_out" | grep -qE -e '^[[:space:]]*No plugins installed' -e "$_entry_re"; then
     _listed="no"
   fi
 fi
@@ -142,13 +147,20 @@ if [ "$_listed" = "no" ]; then
   warn "  copilot plugin install $_PLUGIN"
   exit 1
 fi
-if [ "$_listed" = "yes" ]; then
+if [ "$_listed" = "yes" ] && [[ "$_installed" == *"(disabled)"* ]]; then
+  # Left as it is: the user may have turned it off on purpose.
   ok "GitHub Copilot plugin installed: $_installed."
+  warn "It is disabled, so its hooks do not run. To turn it on:"
+  warn "  copilot plugin enable $_PLUGIN"
 else
-  ok "GitHub Copilot plugin installed."
-  warn "Could not confirm it: \`copilot plugin list\` gave no answer this script recognises. \`copilot plugin list\` shows what Copilot has."
+  if [ "$_listed" = "yes" ]; then
+    ok "GitHub Copilot plugin installed: $_installed."
+  else
+    ok "GitHub Copilot plugin installed."
+    warn "Could not confirm it: \`copilot plugin list\` gave no answer this script recognises. \`copilot plugin list\` shows what Copilot has."
+  fi
+  ok "It takes effect in the next copilot session; there is nothing to approve."
 fi
-ok "It takes effect in the next copilot session; there is nothing to approve."
 
 # HOME may be unset when COPILOT_HOME is set; the address then cannot be checked.
 if [ -n "${HOME:-}" ] && [ ! -s "$HOME/.um/endpoint" ]; then

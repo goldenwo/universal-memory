@@ -104,7 +104,9 @@ case "\$*" in
     : > "\$st/installed"; echo "Installed 2 skills"; exit 0 ;;
   "plugin list")
     rc="\${UM_TEST_COP_LIST_RC:-0}"; [ "\$rc" -eq 0 ] || exit "\$rc"
-    if [ "\${UM_TEST_COP_LIST_OTHER_FORMAT:-0}" = 1 ]; then
+    if [ -n "\${UM_TEST_COP_LIST_TEXT:-}" ]; then
+      printf '%s\n' "\$UM_TEST_COP_LIST_TEXT"
+    elif [ "\${UM_TEST_COP_LIST_OTHER_FORMAT:-0}" = 1 ]; then
       echo "PLUGIN            VERSION  STATE"
       echo "universal-memory  1.31.1   on"
     elif [ -f "\$st/installed" ] && [ "\${UM_TEST_COP_LIST_HIDES:-0}" != 1 ]; then
@@ -277,6 +279,38 @@ _tx_capture N4D run_cop UM_TEST_COP_LIST_OTHER_FORMAT=1
 _dump_on_fail N4D
 assert_exit_zero "N4D: exits 0" "$TX_EXIT_N4D"
 assert_contains "N4D: says it could not confirm" "$TX_OUT_N4D" "Could not confirm it"
+echo ""
+echo "=== N4E: only other plugins listed: a failure ==="
+new_case n4e; make_fakecopilot "$T/bin"
+_tx_capture N4E run_cop UM_TEST_COP_LIST_TEXT="Installed plugins:
+  • other-plugin@awesome-copilot (v2.0.0) (enabled)"
+assert_exit_nonzero "N4E: non-zero exit" "$TX_EXIT_N4E"
+assert_contains "N4E: says the list does not show it" "$TX_OUT_N4E" "does not show universal-memory"
+echo ""
+echo "=== N4F: our entry in a shape this script does not know: unknown, not a failure ==="
+new_case n4f; make_fakecopilot "$T/bin"
+_tx_capture N4F run_cop UM_TEST_COP_LIST_TEXT="Installed plugins:
+  • universal-memory@universal-memory@1.31.1 (enabled)"
+_dump_on_fail N4F
+assert_exit_zero "N4F: exits 0" "$TX_EXIT_N4F"
+assert_contains "N4F: says it could not confirm" "$TX_OUT_N4F" "Could not confirm it"
+echo ""
+echo "=== N4G: an address in a header is not a plugin entry ==="
+new_case n4g; make_fakecopilot "$T/bin"
+_tx_capture N4G run_cop UM_TEST_COP_LIST_TEXT="Signed in as me@example.com (personal)"
+_dump_on_fail N4G
+assert_exit_zero "N4G: exits 0" "$TX_EXIT_N4G"
+assert_contains "N4G: says it could not confirm" "$TX_OUT_N4G" "Could not confirm it"
+echo ""
+echo "=== N4H: the plugin is listed but disabled: said, with the enable command ==="
+new_case n4h; make_fakecopilot "$T/bin"
+_tx_capture N4H run_cop UM_TEST_COP_LIST_TEXT="Installed plugins:
+  • universal-memory@universal-memory (v1.31.1) (disabled)"
+_dump_on_fail N4H
+assert_exit_zero "N4H: exits 0" "$TX_EXIT_N4H"
+assert_contains "N4H: gives the enable command" "$TX_OUT_N4H" "copilot plugin enable universal-memory@universal-memory"
+assert_not_contains "N4H: does not say it takes effect" "$TX_OUT_N4H" "It takes effect in the next copilot session"
+assert_not_contains "N4H: never enables it itself" "$(calls_of "$T/bin")" "plugin enable"
 
 # ─── N5: Copilot absent ──────────────────────────────────────────────────────
 echo ""
@@ -339,6 +373,13 @@ assert_eq "N7C: a re-run from the same folder neither updates nor switches" "$(c
 "plugin marketplace list
 plugin install universal-memory@universal-memory
 plugin list"
+# An exported CDPATH makes cd print its target and may take it elsewhere.
+new_case n7e; make_fakecopilot "$T/bin"; mkdir -p "$T/checkout" "$T/elsewhere/checkout"
+SRC_N7E=$(native "$T/checkout")
+_tx_capture N7E in_dir "$T" run_cop CDPATH="$T/elsewhere:." UM_PLUGIN_MARKETPLACE=checkout
+_dump_on_fail N7E
+assert_exit_zero "N7E: exits 0 with CDPATH exported" "$TX_EXIT_N7E"
+assert_eq "N7E: the folder tested is the folder added, on one line" "$(calls_of "$T/bin" | grep '^plugin marketplace add')" "plugin marketplace add $SRC_N7E"
 
 # ─── N8: a copilot that reads stdin returns at once ──────────────────────────
 echo ""
