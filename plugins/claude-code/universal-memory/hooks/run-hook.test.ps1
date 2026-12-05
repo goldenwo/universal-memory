@@ -751,30 +751,38 @@ server.serve_forever()
     # 17. #410: each powershell command in hooks/copilot-hooks.json, run the way GitHub Copilot runs
     #     one on Windows (CLI 1.0.83, measured 2026-12-02): powershell.exe -nop -nol -c "<command>"
     #     with ${CLAUDE_PLUGIN_ROOT} put in first and the plugin root as the working directory. The
-    #     root holds a space and an '&', as under a profile like Tom & Jerry. Stub entry scripts:
-    #     stdin reaches the script byte-exact, stdout comes back byte-exact, exit 0.
+    #     root holds a space and an '&', as under a profile like Tom & Jerry, and then a '$' and a
+    #     '$(...)', which PowerShell would expand inside a double-quoted string (a profile like
+    #     Jo$hn). Stub entry scripts: stdin reaches the script byte-exact, stdout comes back
+    #     byte-exact, exit 0.
     $copJson = [System.IO.File]::ReadAllText((Join-Path $here 'copilot-hooks.json')) | ConvertFrom-Json
     $copScripts = @('cop-session-start.sh', 'cop-stop.sh', 'cop-session-end.sh')
-    $copRoot = Join-Path $tmp 'Users\Tom & Jerry\.copilot\installed-plugins\universal-memory\universal-memory'
-    $copHooks = Join-Path $copRoot 'hooks'
-    New-Item -ItemType Directory -Path $copHooks -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $fixHooks 'run-hook.cmd') -Destination $copHooks
-    foreach ($s in $copScripts) { [System.IO.File]::WriteAllText((Join-Path $copHooks $s), $stub, $utf8) }
     $copEvents = @($copJson.hooks.PSObject.Properties)
     Check ($copEvents.Count -eq 3) "Copilot copilot-hooks.json: three events found ($($copEvents.Count))"
-    foreach ($event in $copEvents) {
-        $cmd = $event.Value[0].powershell.Replace('${CLAUDE_PLUGIN_ROOT}', $copRoot)
-        $s = ($copScripts | Where-Object { $cmd.EndsWith(" $_") } | Select-Object -First 1)
-        Reset $s
-        $r = Invoke-Direct 'COP' $cmd $copRoot $base
-        Check (($r.Exit -eq 0) -and (Ran $s) -and (Same-Bytes $r.Out $stdoutFixture)) "Copilot $($event.Name): powershell -nop -nol -c from a plugin root with a space and '&': exit 0, stdin + stdout byte-exact"
+    $copRoots = [ordered]@{
+        "a space and '&'"  = 'Users\Tom & Jerry\.copilot\installed-plugins\universal-memory\universal-memory'
+        "'`$' and '`$(1+1)'" = 'Users\Jo$hn $(1+1)\.copilot\installed-plugins\universal-memory\universal-memory'
+    }
+    foreach ($rootKind in $copRoots.Keys) {
+        $copRoot = Join-Path $tmp $copRoots[$rootKind]
+        $copHooks = Join-Path $copRoot 'hooks'
+        New-Item -ItemType Directory -Path $copHooks -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $fixHooks 'run-hook.cmd') -Destination $copHooks
+        foreach ($s in $copScripts) { [System.IO.File]::WriteAllText((Join-Path $copHooks $s), $stub, $utf8) }
+        foreach ($event in $copEvents) {
+            $cmd = $event.Value[0].powershell.Replace('${CLAUDE_PLUGIN_ROOT}', $copRoot)
+            $s = ($copScripts | Where-Object { $cmd.EndsWith(" $_") } | Select-Object -First 1)
+            Reset $s
+            $r = Invoke-Direct 'COP' $cmd $copRoot $base
+            Check (($r.Exit -eq 0) -and (Ran $s) -and (Same-Bytes $r.Out $stdoutFixture)) "Copilot $($event.Name): powershell -nop -nol -c from a plugin root with $rootKind`: exit 0, stdin + stdout byte-exact"
 
-        # Control: the same command without the quotes round the launcher's path. The case above
-        # must be able to fail, so it must here.
-        Reset $s
-        $unquoted = $cmd.Replace('call "', 'call ').Replace('.cmd " ', '.cmd ')
-        $rb = Invoke-Direct 'COP' $unquoted $copRoot $base
-        Check (($unquoted -ne $cmd) -and -not (Test-Path -LiteralPath (Received $s))) "Copilot $($event.Name) control: without the quotes the script never runs (exit $($rb.Exit))"
+            # Control: the same command without the quotes round the launcher's path. The case above
+            # must be able to fail, so it must here.
+            Reset $s
+            $unquoted = $cmd.Replace('call "', 'call ').Replace('.cmd " ', '.cmd ')
+            $rb = Invoke-Direct 'COP' $unquoted $copRoot $base
+            Check (($unquoted -ne $cmd) -and -not (Test-Path -LiteralPath (Received $s))) "Copilot $($event.Name) control ($rootKind): without the quotes the script never runs (exit $($rb.Exit))"
+        }
     }
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

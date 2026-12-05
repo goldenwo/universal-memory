@@ -5,7 +5,7 @@
       {
         "type": "command",
         "bash": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/cop-session-start.sh\"",
-        "powershell": "cmd /d /c call \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd \" cop-session-start.sh",
+        "powershell": "cmd --% /d /c call \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd \" cop-session-start.sh",
         "timeoutSec": 60
       }
     ],
@@ -13,7 +13,7 @@
       {
         "type": "command",
         "bash": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/cop-stop.sh\"",
-        "powershell": "cmd /d /c call \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd \" cop-stop.sh",
+        "powershell": "cmd --% /d /c call \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd \" cop-stop.sh",
         "timeoutSec": 120
       }
     ],
@@ -21,7 +21,7 @@
       {
         "type": "command",
         "bash": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/cop-session-end.sh\"",
-        "powershell": "cmd /d /c call \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd \" cop-session-end.sh",
+        "powershell": "cmd --% /d /c call \"${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd \" cop-session-end.sh",
         "timeoutSec": 30
       }
     ]

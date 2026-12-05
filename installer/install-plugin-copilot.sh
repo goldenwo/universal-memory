@@ -26,7 +26,8 @@
 #
 # Environment overrides:
 #   UM_PLUGIN_MARKETPLACE  Marketplace source (default goldenwo/universal-memory;
-#                          a local checkout folder works too, loaded live)
+#                          a local checkout folder works too, loaded live; it
+#                          must hold .claude-plugin/marketplace.json)
 #   COPILOT_HOME           Copilot's home (default ~/.copilot), as Copilot reads
 #                          it. Passed through; never set here.
 
@@ -56,10 +57,16 @@ _MARKETPLACE="${UM_PLUGIN_MARKETPLACE:-goldenwo/universal-memory}"
 _COPILOT_HOME="${COPILOT_HOME:-$HOME/.copilot}"
 
 # A local folder is handed to copilot (a Windows program on Windows) as an
-# absolute path in its native form; Copilot lists it back that way.
+# absolute path in its native form; Copilot lists it back that way. Only an
+# explicit UM_PLUGIN_MARKETPLACE can be one: the default names the GitHub
+# repository even when a folder of that name sits in the working directory,
+# and Copilot runs a plugin's hooks with no approval step.
 _SOURCE="$_MARKETPLACE"
 _LOCAL=0
-if [ -d "$_MARKETPLACE" ]; then
+if [ -n "${UM_PLUGIN_MARKETPLACE:-}" ] && [ -d "$_MARKETPLACE" ]; then
+  if [ ! -f "$_MARKETPLACE/.claude-plugin/marketplace.json" ]; then
+    fail "UM_PLUGIN_MARKETPLACE=$_MARKETPLACE is a folder without .claude-plugin/marketplace.json, so not a universal-memory checkout. Nothing was changed."
+  fi
   _LOCAL=1
   # CDPATH= : an exported CDPATH makes cd print its target and may send it elsewhere.
   _SOURCE=$(CDPATH='' cd -- "$_MARKETPLACE" && pwd)

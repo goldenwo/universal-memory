@@ -175,7 +175,7 @@ capture and recall logic is the one the other hosts run. What differs:
 Copilot prefers `.github/plugin/plugin.json` to this folder's other manifests, and that
 manifest names `hooks/copilot-hooks.json`, so Copilot never runs `hooks/hooks.json`. The hooks
 field stays out of `.claude-plugin/plugin.json`: Codex reads that manifest and would use the
-field in place of `hooks/hooks.json`. Tested on the Copilot CLI 1.0.83 on Windows; macOS,
+field in place of `hooks/hooks.json`. Tested on the Copilot CLI 1.0.83 and 1.0.121 on Windows; macOS,
 Linux and VS Code's agent mode are untested.
 
 | Copilot event | Script | What it does |
@@ -192,8 +192,9 @@ the capture and recall logic is the one the other hosts run. What differs:
   PowerShell start-up included, and then stops it and its children. The per-turn capture does
   not depend on it; the server's idle sweep writes the summary when the checkpoint is lost.
 - **Windows.** Copilot runs the `powershell` field as `powershell.exe -nop -nol -c`, so the
-  command is `cmd /d /c call "<root>/hooks/run-hook.cmd " cop-<x>.sh` and needs Git for
-  Windows, as under Codex. macOS and Linux use the `bash` field.
+  command is `cmd --% /d /c call "<root>/hooks/run-hook.cmd " cop-<x>.sh` and needs Git for
+  Windows, as under Codex. The `--%` makes PowerShell pass the rest unread, so a `$` in the
+  plugin's path is not expanded. macOS and Linux use the `bash` field.
 - **Failures are silent in the session.** Copilot records each hook run as a `hook.end` record
   in the session's `events.jsonl`. The hooks log their own line per run to `~/.um/hook.log`:
   `cop-session-start ok sid=<session>`, `cop-stop ok sid=<session>` and

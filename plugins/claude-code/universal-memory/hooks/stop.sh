@@ -328,16 +328,20 @@ with fh:
             tail.append(e)
         # GitHub Copilot: transcript_path is events.jsonl, one
         # {type, data, id, timestamp, parentId} record per line, with a
-        # dotted type (CLI 1.0.83 and VS Code 1.145.2, measured 2026-12-02).
+        # dotted type (CLI 1.0.83 and 1.0.121, VS Code 1.145.2; measured
+        # 2026-12-02 and 2026-12-05).
         # Only two kinds are conversation: what the user typed
         # (user.message data.content; transformedContent holds Copilot`s own
         # wrappers) and a final reply (assistant.message). Everything else is
         # not: hook.end holds every hook`s output, the state this plugin
         # injected included; tool.* holds tool results; system.message is the
         # system prompt. Within the two kinds, shapes that are not the user`s
-        # words or the final answer are dropped: a user.message with a source
-        # (hidden skill text, an inter-agent prompt) or from autopilot, and a
-        # reply from a sub-agent or in a phase other than final_answer. A
+        # words or the final answer are dropped: any record from a sub-agent
+        # (agentId on the record; the older CLI marked replies with
+        # data.parentToolCallId) or from a replay checkpoint; a user.message
+        # with a source (hidden skill text, an inter-agent prompt), written by
+        # an agent (agentAuthored) or from autopilot; and a reply in a phase
+        # other than final_answer. A
         # reply with no phase (the shape a non-GitHub backend was seen to
         # send) counts only when it requests no tool: one that does is
         # commentary before the tool call. A shape nobody has measured yields
@@ -347,8 +351,10 @@ with fh:
             d = e.get("data")
             if not isinstance(d, dict) or not isinstance(d.get("content"), str):
                 continue
+            if e.get("agentId") or e.get("checkpoint"):
+                continue
             if t == "user.message":
-                if d.get("source") or d.get("isAutopilotContinuation") is True:
+                if d.get("source") or d.get("isAutopilotContinuation") or d.get("agentAuthored"):
                     continue
                 role = "user"
             elif t == "assistant.message":

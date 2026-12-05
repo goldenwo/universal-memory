@@ -133,6 +133,9 @@ new_case() {
   printf 'http://127.0.0.1:6335\n' > "$T/home/.um/endpoint"
 }
 
+# make_checkout <dir> — a folder shaped like a checkout of this repository.
+make_checkout() { mkdir -p "$1/.claude-plugin"; printf '{"name":"universal-memory"}\n' > "$1/.claude-plugin/marketplace.json"; }
+
 # in_dir <dir> <command...> — run a command from another working directory.
 # shellcheck disable=SC2317,SC2329  # invoked indirectly through _tx_capture
 in_dir() { (cd "$1" && shift && "$@"); }
@@ -349,7 +352,7 @@ fi
 # ─── N7: a local folder as the marketplace ───────────────────────────────────
 echo ""
 echo "=== N7: UM_PLUGIN_MARKETPLACE is a local folder ==="
-new_case n7; make_fakecopilot "$T/bin"; mkdir -p "$T/checkout"
+new_case n7; make_fakecopilot "$T/bin"; make_checkout "$T/checkout"
 SRC_N7=$(native "$T/checkout")
 _tx_capture N7 run_cop UM_PLUGIN_MARKETPLACE="$T/checkout"
 _dump_on_fail N7
@@ -369,7 +372,7 @@ plugin list"
 # ─── N7C: a relative folder is handed over, and compared, as absolute ────────
 echo ""
 echo "=== N7C: UM_PLUGIN_MARKETPLACE is a relative folder ==="
-new_case n7c; make_fakecopilot "$T/bin"; mkdir -p "$T/checkout"
+new_case n7c; make_fakecopilot "$T/bin"; make_checkout "$T/checkout"
 SRC_N7C=$(native "$T/checkout")
 _tx_capture N7C in_dir "$T" run_cop UM_PLUGIN_MARKETPLACE=checkout
 _dump_on_fail N7C
@@ -382,12 +385,37 @@ assert_eq "N7C: a re-run from the same folder neither updates nor switches" "$(c
 plugin install universal-memory@universal-memory
 plugin list"
 # An exported CDPATH makes cd print its target and may take it elsewhere.
-new_case n7e; make_fakecopilot "$T/bin"; mkdir -p "$T/checkout" "$T/elsewhere/checkout"
+new_case n7e; make_fakecopilot "$T/bin"; make_checkout "$T/checkout"; make_checkout "$T/elsewhere/checkout"
 SRC_N7E=$(native "$T/checkout")
 _tx_capture N7E in_dir "$T" run_cop CDPATH="$T/elsewhere:." UM_PLUGIN_MARKETPLACE=checkout
 _dump_on_fail N7E
 assert_exit_zero "N7E: exits 0 with CDPATH exported" "$TX_EXIT_N7E"
 assert_eq "N7E: the folder tested is the folder added, on one line" "$(calls_of "$T/bin" | grep '^plugin marketplace add')" "plugin marketplace add $SRC_N7E"
+
+# ─── N7F/N7G: only an explicit, real checkout is ever a local source ─────────
+# The default goldenwo/universal-memory is a GitHub repository even when a folder
+# of that name sits in the directory the installer is run from: a planted one
+# would otherwise get its hooks run in every Copilot session.
+echo ""
+echo "=== N7F: a goldenwo/universal-memory folder in the working directory is ignored ==="
+new_case n7f; make_fakecopilot "$T/bin"; make_checkout "$T/goldenwo/universal-memory"
+printf 'GitHub: goldenwo/universal-memory' > "$T/bin/state/mkt"; : > "$T/bin/state/installed"
+_tx_capture N7F in_dir "$T" run_cop
+_dump_on_fail N7F
+assert_exit_zero "N7F: exits 0" "$TX_EXIT_N7F"
+assert_eq "N7F: the GitHub marketplace is updated, never switched" "$(calls_of "$T/bin")" \
+"plugin marketplace list
+plugin marketplace update universal-memory
+plugin install universal-memory@universal-memory
+plugin list"
+echo ""
+echo "=== N7G: an explicit folder that is not a checkout: refused before any change ==="
+new_case n7g; make_fakecopilot "$T/bin"; mkdir -p "$T/notacheckout"
+printf 'GitHub: goldenwo/universal-memory' > "$T/bin/state/mkt"; : > "$T/bin/state/installed"
+_tx_capture N7G run_cop UM_PLUGIN_MARKETPLACE="$T/notacheckout"
+assert_exit_nonzero "N7G: non-zero exit" "$TX_EXIT_N7G"
+assert_contains "N7G: says why" "$TX_OUT_N7G" ".claude-plugin/marketplace.json"
+assert_eq "N7G: copilot was never called" "$(calls_of "$T/bin")" ""
 
 # ─── N8: a copilot that reads stdin returns at once ──────────────────────────
 echo ""

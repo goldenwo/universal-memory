@@ -138,7 +138,7 @@ while IFS="$SEP" read -r event _ type timeout flags bash_cmd ps_cmd; do
     'bash "${CLAUDE_PLUGIN_ROOT}/hooks/'"$script"'"'
   # shellcheck disable=SC2016
   assert_eq "M3: $event powershell command is the pinned form" "$ps_cmd" \
-    'cmd /d /c call "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd " '"$script"
+    'cmd --% /d /c call "${CLAUDE_PLUGIN_ROOT}/hooks/run-hook.cmd " '"$script"
   if [ -f "$SCRIPT_DIR/$script" ]; then pass "M3: $event script exists"
   else fail "M3: $event script exists" "not found: hooks/$script"; fi
 done <<< "$ROWS"

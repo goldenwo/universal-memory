@@ -180,7 +180,7 @@ There is nothing to approve afterwards. From the next session, the project's sta
 What to know:
 
 - **The hooks need the server's address saved in `~/.um/endpoint`.** `bash installer/install.sh --remote <url>` saves it (and the token); a server installed on the same machine does not, so there run `bash installer/install.sh --remote http://localhost:6335 --plugin-copilot` once. Without the file, turns are still captured to `http://localhost:6335`, but no state and no memories are injected. The installer says so when the file is missing.
-- **Tested on the Copilot CLI (1.0.83) on Windows only.** macOS and Linux are untested. On Windows the hooks need Git for Windows, as they do under Codex.
+- **Tested on the Copilot CLI (1.0.83 and 1.0.121) on Windows only.** macOS and Linux are untested. On Windows the hooks need Git for Windows, as they do under Codex.
 - **VS Code's agent mode is untested.** It runs the same hook runtime, so the hooks should work if VS Code loads a plugin installed by the CLI; whether it does was not tried.
 - **Nothing happens until your first prompt.** Copilot starts its session then, so opening `copilot` and quitting without typing injects and captures nothing.
 - **The end-of-session checkpoint is best-effort.** On `/exit`, Copilot gives the hook about a second and a half and then stops it, often before the checkpoint is sent. Every turn is already captured by then; when the checkpoint is lost, `state.md` is refreshed by the server's idle sweep (hourly, for sessions idle six hours or more). `copilot -p` runs it to the end.
