@@ -742,6 +742,11 @@ jobs:
       # no-Antigravity paths, and agy.exe found under a temp LOCALAPPDATA.
       # No real agy on the runner, and none is wanted.
       - run: bash installer/install-plugin-antigravity.test.sh
+      # install-plugin-copilot.test.sh covers the GitHub Copilot plugin
+      # installer (#410): marketplace add, update, source switch and install
+      # against a fake copilot, the no-Copilot paths and COPILOT_HOME. No real
+      # copilot on the runner, and none is wanted.
+      - run: bash installer/install-plugin-copilot.test.sh
       # install-remote.test.sh covers the #159 T7 remote-client flow
       # (install.sh --remote): the um_verify_endpoint probe taxonomy plus the
       # dead-endpoint / writes-disabled / server-too-old / live-loopback /

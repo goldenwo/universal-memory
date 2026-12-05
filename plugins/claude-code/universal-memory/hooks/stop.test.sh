@@ -75,6 +75,18 @@
 #   S34. A delta of only tool records ⇒ skip=empty-delta-filtered + a signal.
 #   S35. Wrapper edge shapes: no wrapper, an unknown trailer, a closing tag at
 #        the end of the content.
+#   S36. Unknown Antigravity wrapper shapes fail toward less text.
+#   S37. GitHub Copilot events.jsonl (CLI 1.0.83, 2026-12-02): the SAME hook
+#        captures a Copilot session — typed user.message content and final
+#        assistant.message replies, record timestamps; hook.* records (UM's own
+#        injection), system.message, tool.*, model.*, transformedContent,
+#        commentary-phase and sub-agent replies, skill and autopilot user
+#        messages are never POSTed.
+#   S38. Second fire on the unchanged Copilot transcript ⇒ zero new POSTs.
+#   S39. A cursor after the first turn (a resumed session appends to the same
+#        file) ⇒ only the resumed turn is sent.
+#   S40. A Copilot delta of only hook.* and tool.* records ⇒
+#        skip=empty-delta-filtered + a signal.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1349,6 +1361,94 @@ assert_eq "S36: a mixed-case tag the user typed is kept" "$(body_field 6 content
 <Component>
 in JSX?"
 assert_not_contains "S36: no LEAK-MARKER reaches any POST body" "$(cat "$CAP_DIR"/body_* 2>/dev/null)" "LEAK-MARKER"
+
+# ===========================================================================
+# S37: GitHub Copilot transcript — the same hook, the same wire contract
+# ===========================================================================
+# Copilot's agentStop names $COPILOT_HOME/session-state/<id>/events.jsonl, one
+# {type, data, id, timestamp, parentId} record per line (CLI 1.0.83, measured
+# 2026-12-02). hook.end records carry every hook's output, so UM's own
+# session-start injection is in the file and must never be captured.
+echo "=== S37: Copilot transcript capture ==="
+H=$(fresh_home s37)
+TP="$TMPDIR_ROOT/s37-events.jsonl"
+cp "$FIXTURES/copilot-events-sample.jsonl" "$TP"
+CWD_N="$TMPDIR_ROOT/example-project"; mkdir -p "$CWD_N/.git"
+STDIN=$(make_stdin "$SID" "$(native_path "$TP")" "$(native_path "$CWD_N")")
+
+reset_calls
+run_stop "$H" "$STDIN"
+
+assert_eq "S37: exit 0" "$RUN_EXIT" "0"
+assert_eq "S37: exactly 4 append-turn POSTs (fixture lines 4,10,15,21)" "$(append_post_count)" "4"
+assert_eq "S37: no anomaly self-report on a healthy fire" "$(signal_post_count)" "0"
+assert_eq "S37: body1 role=user" "$(body_field 1 role)" "user"
+assert_eq "S37: body1 project" "$(body_field 1 project)" "example-project"
+assert_eq "S37: body1 content is what was typed, not transformedContent" "$(body_field 1 content)" "Please review the config loader and fix the failing test in server/test."
+assert_eq "S37: body1 timestamp is the record's" "$(body_field 1 timestamp)" "2026-12-02T23:30:25.375Z"
+assert_eq "S37: body2 role=assistant" "$(body_field 2 role)" "assistant"
+assert_eq "S37: body2 is the final reply" "$(body_field 2 content)" "The config loader does not handle a missing file.
+I added a guard and a regression test."
+assert_eq "S37: body2 timestamp" "$(body_field 2 timestamp)" "2026-12-02T23:30:31.253Z"
+assert_eq "S37: body3 the turn after the resume" "$(body_field 3 content)" "Great, now also add a unit test for the missing-file guard."
+assert_eq "S37: body4 a reply with no phase (the stub-backend shape) is captured" "$(body_field 4 content)" "Added the test."
+assert_eq "S37: body4 role=assistant" "$(body_field 4 role)" "assistant"
+S37_ALL=$(cat "$CAP_DIR"/body_* 2>/dev/null)
+for marker in INJECTED-STATE-MARKER TRANSFORMED-MARKER SYSTEM-PROMPT-MARKER COMMENTARY-MARKER \
+              TOOL-RESULT-MARKER REASONING-MARKER SKILL-MARKER AUTOPILOT-MARKER SUBAGENT-MARKER \
+              MODEL-MARKER current_datetime; do
+  assert_not_contains "S37: $marker reaches no POST body" "$S37_ALL" "$marker"
+done
+
+CURSOR_FILE="$H/.um/state/stop-cursor-$SID"
+assert_file_exists "S37: cursor file created" "$CURSOR_FILE"
+assert_eq "S37: cursor at transcript end (22 lines)" "$(cat "$CURSOR_FILE" 2>/dev/null)" "22"
+assert_contains "S37: hook.log records posted" "$(cat "$H/.um/hook.log" 2>/dev/null)" "posted http=200 n=4"
+
+# ===========================================================================
+# S38: second fire on the unchanged Copilot transcript
+# ===========================================================================
+echo "=== S38: Copilot no-dup across fires ==="
+reset_calls
+run_stop "$H" "$STDIN"
+assert_eq "S38: exit 0" "$RUN_EXIT" "0"
+assert_eq "S38: zero append-turn POSTs on the unchanged transcript" "$(append_post_count)" "0"
+assert_eq "S38: exactly one anomaly self-report" "$(signal_post_count)" "1"
+assert_eq "S38: cursor unchanged" "$(cat "$CURSOR_FILE" 2>/dev/null)" "22"
+assert_contains "S38: stalled reason logged" "$(cat "$H/.um/hook.log" 2>/dev/null)" "skip=empty-delta-stalled signal=sent"
+
+# ===========================================================================
+# S39: a resumed session appends to the same file; only the new turn is sent
+# ===========================================================================
+echo "=== S39: Copilot resume sends only the new turn ==="
+H=$(fresh_home s39)
+mkdir -p "$H/.um/state"
+printf '13' > "$H/.um/state/stop-cursor-$SID"
+reset_calls
+run_stop "$H" "$STDIN"
+assert_eq "S39: exit 0" "$RUN_EXIT" "0"
+assert_eq "S39: 2 append-turn POSTs (fixture lines 15,21)" "$(append_post_count)" "2"
+assert_eq "S39: body1 the resumed prompt" "$(body_field 1 content)" "Great, now also add a unit test for the missing-file guard."
+assert_eq "S39: body2 the resumed reply" "$(body_field 2 content)" "Added the test."
+assert_eq "S39: cursor at transcript end" "$(cat "$H/.um/state/stop-cursor-$SID" 2>/dev/null)" "22"
+
+# ===========================================================================
+# S40: a delta of only hook.* and tool.* records ⇒ filtered, with a signal
+# ===========================================================================
+# The alarm is intended: a turn whose new records hold no typed prompt and no
+# final reply is a record shape this parser has not seen.
+echo "=== S40: Copilot hook/tool-only delta ==="
+printf '%s\n' \
+  '{"type":"hook.start","data":{"hookInvocationId":"h9","hookType":"agentStop"},"id":"e23","timestamp":"2026-12-02T23:31:00.000Z","parentId":"e22"}' \
+  '{"type":"tool.execution_complete","data":{"toolCallId":"t9","success":true,"result":{"content":"TOOL-RESULT-MARKER more"}},"id":"e24","timestamp":"2026-12-02T23:31:01.000Z","parentId":"e23"}' \
+  '{"type":"hook.end","data":{"hookInvocationId":"h9","hookType":"agentStop","success":true,"output":{"additionalContext":"INJECTED-STATE-MARKER again"}},"id":"e25","timestamp":"2026-12-02T23:31:02.000Z","parentId":"e24"}' >> "$TP"
+reset_calls
+run_stop "$H" "$STDIN"
+assert_eq "S40: exit 0" "$RUN_EXIT" "0"
+assert_eq "S40: zero append-turn POSTs" "$(append_post_count)" "0"
+assert_eq "S40: exactly one anomaly self-report" "$(signal_post_count)" "1"
+assert_contains "S40: filtered reason logged" "$(cat "$H/.um/hook.log" 2>/dev/null)" "skip=empty-delta-filtered signal=sent"
+assert_eq "S40: cursor advances past the records" "$(cat "$H/.um/state/stop-cursor-$SID" 2>/dev/null)" "25"
 
 # ===========================================================================
 # Summary

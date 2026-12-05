@@ -1,6 +1,10 @@
 @echo off
-rem hooks/run-hook.cmd - Windows launcher for this plugin's hooks under Codex (#313) and
-rem Antigravity (#410).
+rem hooks/run-hook.cmd - Windows launcher for this plugin's hooks under Codex (#313),
+rem Antigravity and GitHub Copilot (#410).
+rem
+rem GitHub Copilot runs its powershell field as powershell.exe -nop -nol -c, after putting the
+rem plugin root in place of the root variable; hooks/copilot-hooks.json calls this file as
+rem cmd /d /c call with the full quoted path and the script name, and stdin passes through.
 rem
 rem Antigravity runs a hook as cmd /c "<command>" from the installed plugin's root, with no
 rem HOME, and any double quote in the command breaks it (agy 1.5.3, measured). The plugin-root

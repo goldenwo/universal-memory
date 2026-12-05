@@ -17,6 +17,10 @@ INSTALLER="$SCRIPT_DIR/install.sh"
 # the real variable tests this machine, and one that is not a dry run could
 # reach its real agy.exe. The Antigravity cases set their own.
 export LOCALAPPDATA=/nonexistent/um-test-localappdata
+# The same for GitHub Copilot: install.sh counts $COPILOT_HOME (default
+# ~/.copilot) as Copilot present. Every case's HOME is a temp folder already;
+# this keeps a COPILOT_HOME set in the developer's shell out too.
+export COPILOT_HOME=/nonexistent/um-test-copilot-home
 REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || dirname "$SCRIPT_DIR")"
 
 # shellcheck source=installer/lib/test-harness.sh
@@ -325,6 +329,94 @@ _tx_capture TA6W env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA6/repo" \
 if echo "$TX_OUT_TA6W" | grep -q "✓ Antigravity (agy.exe under"; then pass "T-AGY-6: the wizard reports Antigravity detected"; else fail "T-AGY-6: wizard did not detect it (got: $TX_OUT_TA6W)"; fi
 if ! echo "$TX_OUT_TA6W" | grep -q "Antigravity not found"; then pass "T-AGY-6: the wizard does not say it will skip"; else fail "T-AGY-6: wizard says not found"; fi
 rm -rf "$TA6"
+
+# ─── T-COP-1..5: the GitHub Copilot plugin flag (#410) ───────────────────────
+# Dry runs with HOME, LOCALAPPDATA and COPILOT_HOME in temp folders and the
+# real copilot off PATH: nothing is delegated for real.
+echo ""
+echo "=== T-COP-1: --plugin-copilot alone → only the Copilot installer ==="
+# Left out of the mode selection, the flag alone would look like no flag at
+# all: the wizard on a terminal, or a full install with the server here.
+TP1=$(mktemp -d)
+make_stubs "$TP1/bin"
+printf '#!/bin/sh\nexit 0\n' > "$TP1/bin/copilot"; chmod +x "$TP1/bin/copilot"
+_tx_capture TP1 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP1/repo" \
+  PATH="$TP1/bin:/usr/bin:/bin" HOME="$TP1/fakehome" LOCALAPPDATA="$TP1/localappdata" \
+  bash "$INSTALLER" --plugin-copilot
+if [ "$TX_EXIT_TP1" -eq 0 ]; then pass "T-COP-1: exit 0"; else fail "T-COP-1: exit $TX_EXIT_TP1 (out: $TX_OUT_TP1)"; fi
+if [ "$(delegates_of "$TX_OUT_TP1")" = "delegate: installer/install-plugin-copilot.sh " ]; then pass "T-COP-1: the only delegate is install-plugin-copilot.sh (no server, no CLI, no other plugin)"; else fail "T-COP-1: delegates were: $(delegates_of "$TX_OUT_TP1")"; fi
+if ! echo "$TX_OUT_TP1" | grep -q "Detected environment"; then pass "T-COP-1: the wizard did not open"; else fail "T-COP-1: the wizard opened"; fi
+rm -rf "$TP1"
+
+echo ""
+echo "=== T-COP-2: a Copilot home without copilot on PATH → still delegated ==="
+TP2=$(mktemp -d)
+make_stubs "$TP2/bin"
+mkdir -p "$TP2/fakehome/.copilot"
+_tx_capture TP2 env -u COPILOT_HOME UM_DRY_RUN=1 UM_INSTALL_DIR="$TP2/repo" \
+  PATH="$TP2/bin:/usr/bin:/bin" HOME="$TP2/fakehome" LOCALAPPDATA="$TP2/localappdata" \
+  bash "$INSTALLER" --plugin-copilot
+if echo "$TX_OUT_TP2" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "T-COP-2: ~/.copilot counts"; else fail "T-COP-2: not delegated (got: $TX_OUT_TP2)"; fi
+mkdir -p "$TP2/elsewhere"
+_tx_capture TP2C env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP2/repo" COPILOT_HOME="$TP2/elsewhere" \
+  PATH="$TP2/bin:/usr/bin:/bin" HOME="$TP2/emptyhome" LOCALAPPDATA="$TP2/localappdata" \
+  bash "$INSTALLER" --plugin-copilot
+if echo "$TX_OUT_TP2C" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "T-COP-2: a COPILOT_HOME that exists counts"; else fail "T-COP-2: COPILOT_HOME not honoured (got: $TX_OUT_TP2C)"; fi
+rm -rf "$TP2"
+
+echo ""
+echo "=== T-COP-3: no Copilot → soft-skip ==="
+TP3=$(mktemp -d)
+make_stubs "$TP3/bin"
+_tx_capture TP3 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP3/repo" \
+  PATH="$TP3/bin:/usr/bin:/bin" HOME="$TP3/fakehome" LOCALAPPDATA="$TP3/localappdata" \
+  bash "$INSTALLER" --plugin-copilot
+if [ "$TX_EXIT_TP3" -eq 0 ]; then pass "T-COP-3: exit 0 (soft-skip)"; else fail "T-COP-3: exit $TX_EXIT_TP3 (out: $TX_OUT_TP3)"; fi
+if echo "$TX_OUT_TP3" | grep -q "soft-skipping GitHub Copilot plugin"; then pass "T-COP-3: soft-skip message printed"; else fail "T-COP-3: expected soft-skip message (got: $TX_OUT_TP3)"; fi
+if [ -z "$(delegates_of "$TX_OUT_TP3")" ]; then pass "T-COP-3: nothing delegated"; else fail "T-COP-3: delegates were: $(delegates_of "$TX_OUT_TP3")"; fi
+rm -rf "$TP3"
+
+echo ""
+echo "=== T-COP-4: --all and a default run include Copilot when it is present, not otherwise ==="
+TP4=$(mktemp -d)
+make_stubs "$TP4/bin"
+_tx_capture TP4N env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP4/repo" \
+  PATH="$TP4/bin:/usr/bin:/bin" HOME="$TP4/fakehome" LOCALAPPDATA="$TP4/localappdata" \
+  bash "$INSTALLER" --all
+if ! echo "$TX_OUT_TP4N" | grep -q "install-plugin-copilot.sh"; then pass "T-COP-4: --all without Copilot does not delegate it"; else fail "T-COP-4: delegated without Copilot (got: $TX_OUT_TP4N)"; fi
+if ! echo "$TX_OUT_TP4N" | grep -q "soft-skipping GitHub Copilot"; then pass "T-COP-4: --all without Copilot says nothing about it"; else fail "T-COP-4: soft-skip noise on --all"; fi
+printf '#!/bin/sh\nexit 0\n' > "$TP4/bin/copilot"; chmod +x "$TP4/bin/copilot"
+_tx_capture TP4Y env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP4/repo" \
+  PATH="$TP4/bin:/usr/bin:/bin" HOME="$TP4/fakehome" LOCALAPPDATA="$TP4/localappdata" \
+  bash "$INSTALLER" --all
+if echo "$TX_OUT_TP4Y" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "T-COP-4: --all with a copilot CLI delegates it"; else fail "T-COP-4: not delegated (got: $TX_OUT_TP4Y)"; fi
+if echo "$TX_OUT_TP4Y" | grep -q "delegate: server/install.sh"; then pass "T-COP-4: --all still installs the server"; else fail "T-COP-4: server missing from --all"; fi
+_tx_capture TP4D env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP4/repo" \
+  PATH="$TP4/bin:/usr/bin:/bin" HOME="$TP4/fakehome" LOCALAPPDATA="$TP4/localappdata" \
+  bash "$INSTALLER" </dev/null
+if echo "$TX_OUT_TP4D" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "T-COP-4: a default run with a copilot CLI delegates it"; else fail "T-COP-4: default run did not delegate (got: $TX_OUT_TP4D)"; fi
+rm -rf "$TP4"
+
+echo ""
+echo "=== T-COP-5: the wizard detects Copilot ==="
+TP5=$(mktemp -d)
+make_stubs "$TP5/bin"
+printf '#!/bin/sh\nexit 0\n' > "$TP5/bin/copilot"; chmod +x "$TP5/bin/copilot"
+_tx_capture TP5 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP5/repo" \
+  PATH="$TP5/bin:/usr/bin:/bin" HOME="$TP5/fakehome" LOCALAPPDATA="$TP5/localappdata" \
+  bash "$INSTALLER" --interactive
+if echo "$TX_OUT_TP5" | grep -q "✓ GitHub Copilot (copilot CLI)"; then pass "T-COP-5: wizard reports Copilot by its CLI"; else fail "T-COP-5: wizard did not detect Copilot (got: $TX_OUT_TP5)"; fi
+rm -f "$TP5/bin/copilot"; mkdir -p "$TP5/fakehome/.copilot"
+_tx_capture TP5H env -u COPILOT_HOME UM_DRY_RUN=1 UM_INSTALL_DIR="$TP5/repo" \
+  PATH="$TP5/bin:/usr/bin:/bin" HOME="$TP5/fakehome" LOCALAPPDATA="$TP5/localappdata" \
+  bash "$INSTALLER" --interactive
+if echo "$TX_OUT_TP5H" | grep -q "✓ ~/.copilot (GitHub Copilot; its CLI is not on PATH"; then pass "T-COP-5: wizard reports Copilot by its home"; else fail "T-COP-5: wizard did not detect the home (got: $TX_OUT_TP5H)"; fi
+rm -rf "$TP5/fakehome/.copilot"
+_tx_capture TP5N env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP5/repo" \
+  PATH="$TP5/bin:/usr/bin:/bin" HOME="$TP5/fakehome" LOCALAPPDATA="$TP5/localappdata" \
+  bash "$INSTALLER" --interactive
+if echo "$TX_OUT_TP5N" | grep -q "✗ GitHub Copilot not found — will skip"; then pass "T-COP-5: wizard says it will skip an absent Copilot"; else fail "T-COP-5: no skip line (got: $TX_OUT_TP5N)"; fi
+rm -rf "$TP5"
 
 # ─── T-FLAGS-7: --plugin-cc + --cli → two delegations ───────────────────────
 echo ""
