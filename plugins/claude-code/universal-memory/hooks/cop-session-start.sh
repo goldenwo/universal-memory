@@ -59,9 +59,9 @@ esac
 
 # stderr is dropped: the inner hooks print an operator banner there, and the
 # same warning is already inside the injected context.
-# session-start.sh writes its write-path probe result to UM_COP_PROBE_FILE.
+# session-start.sh writes its write-path probe result to UM_PROBE_RESULT_FILE.
 PROBE_FILE=$(mktemp 2>/dev/null) || PROBE_FILE=""
-STATE_OUT=$(printf '%s' "$TRANSLATED" | UM_COP_PROBE_FILE="$PROBE_FILE" bash "$SCRIPT_DIR/session-start.sh" 2>/dev/null) || true
+STATE_OUT=$(printf '%s' "$TRANSLATED" | UM_PROBE_RESULT_FILE="$PROBE_FILE" bash "$SCRIPT_DIR/session-start.sh" 2>/dev/null) || true
 PROBE_CODE=""
 if [ -n "$PROBE_FILE" ]; then
   PROBE_CODE=$(cat "$PROBE_FILE" 2>/dev/null) || PROBE_CODE=""

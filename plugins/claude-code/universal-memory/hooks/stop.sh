@@ -350,8 +350,10 @@ with fh:
         # other than final_answer. A
         # reply with no phase (the shape a non-GitHub backend was seen to
         # send) counts only when it requests no tool: one that does is
-        # commentary before the tool call. A shape nobody has measured yields
-        # LESS text, never more.
+        # commentary before the tool call. A record TYPE nobody has measured
+        # yields less text (only the two kinds above are read). A new FIELD on
+        # those two kinds does not: the markers above are a deny-list, so a new
+        # marker a later CLI adds passes until it is measured and listed here.
         t = e.get("type")
         if isinstance(t, str) and "." in t:
             d = e.get("data")

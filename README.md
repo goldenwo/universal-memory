@@ -185,7 +185,7 @@ What to know:
 - **Nothing happens until your first prompt.** Copilot starts its session then, so opening `copilot` and quitting without typing injects and captures nothing.
 - **The end-of-session checkpoint is best-effort.** On `/exit`, Copilot gives the hook about a second and a half and then stops it, often before the checkpoint is sent. Every turn is already captured by then; when the checkpoint is lost, `state.md` is refreshed by the server's idle sweep (hourly, for sessions idle six hours or more). `copilot -p` runs it to the end.
 - **Another plugin can replace the injected context.** On Copilot CLI 1.0.83, when more than one plugin injects context at session start, only the last one reaches the model.
-- **The first reply comes a few seconds later.** Each hook starts PowerShell and Git Bash before it reaches the server.
+- **The first reply comes a few seconds later.** On Windows, each hook starts PowerShell and Git Bash before it reaches the server.
 - **A failing hook is silent in the session.** Copilot records it in the session's `events.jsonl` (under `~/.copilot/session-state/`) as a `hook.end` record with `success: false`; the hooks' own record is `~/.um/hook.log`, in the lines that start `cop-session-start`, `cop-stop` and `cop-session-end`.
 - **`/um-setup`, `/um-checkpoint` and `/um-preview` were not tried under Copilot.** Copilot reports the two skills installed.
 - **After a universal-memory update, run the command again.** It updates the marketplace and installs the new version. To remove the plugin: `copilot plugin uninstall universal-memory`.

@@ -264,13 +264,13 @@ case "$PROBE_CODE" in
     um_log "probe error=http-$UM_API_HTTP_CODE"
     ;;
 esac
-# Copilot's entry script (cop-session-start.sh) runs the first-prompt search in
-# the same hook, right after this one; it names a file here to learn the probe
-# result and skip a search that cannot connect. Unset for every other host;
-# it names an empty file the entry script just made, so an inherited value
-# naming anything else (a user's file, a missing path) is never written.
-if [ -n "${UM_COP_PROBE_FILE:-}" ] && [ -f "$UM_COP_PROBE_FILE" ] && [ ! -s "$UM_COP_PROBE_FILE" ]; then
-  printf '%s\n' "$PROBE_CODE" > "$UM_COP_PROBE_FILE" 2>/dev/null || true
+# A host entry script that runs the first-prompt search in the same hook,
+# right after this one (today cop-session-start.sh), names a file here to learn
+# the probe result and skip a search that cannot connect. Unset otherwise. It
+# names an empty file the caller just made, so an inherited value naming
+# anything else (a user's file, a missing path) is never written.
+if [ -n "${UM_PROBE_RESULT_FILE:-}" ] && [ -f "$UM_PROBE_RESULT_FILE" ] && [ ! -s "$UM_PROBE_RESULT_FILE" ]; then
+  printf '%s\n' "$PROBE_CODE" > "$UM_PROBE_RESULT_FILE" 2>/dev/null || true
 fi
 case "$PROBE_CODE" in
   cached) ;;

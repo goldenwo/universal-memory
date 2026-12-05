@@ -20,7 +20,8 @@
 #   um_cop_sid         — the session id of a translated line, for a log line.
 #   um_cop_has_prompt  — rc 0 iff a translated line carries a prompt.
 #
-# Field map (Copilot CLI 1.0.83 and VS Code 1.145.2, measured 2026-12-02):
+# Field map (Copilot CLI 1.0.83 and VS Code 1.145.2, measured 2026-12-02; a
+# real CLI 1.0.121 session ran through it unchanged 2026-12-05):
 #   sessionId          → session_id
 #   cwd                → cwd (required: the hook's own working directory is the
 #                        plugin root, so no inner hook may fall back to it)
@@ -83,7 +84,8 @@ for raw in sys.stdin.buffer.read().decode("utf-8", errors="replace").splitlines(
         parts.append(text.strip())
 # Copilot hands the model ONLY a top-level additionalContext; the
 # hookSpecificOutput form the inner hooks print is dropped silently
-# (CLI 1.0.83, measured against a real backend 2026-12-02).
+# (CLI 1.0.83, measured against a real backend 2026-12-02; the same on 1.0.121,
+# 2026-12-05).
 print(json.dumps({"additionalContext": "\n\n".join(parts)}) if parts else "{}")
 ' 2>/dev/null || printf '{}\n'
 }
