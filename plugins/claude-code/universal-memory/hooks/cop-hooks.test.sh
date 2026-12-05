@@ -121,6 +121,7 @@ printf '%s' "$url"  > "$CAP_DIR/url_$count"
 printf '%s' "$body" > "$CAP_DIR/body_$count"
 mode=$(cat "$CAP_DIR/mode" 2>/dev/null || echo ok)
 if [ "$mode" = "unreachable" ]; then exit 7; fi
+if [ "$mode" = "slow" ]; then sleep 3; exit 7; fi
 case "$url" in
   */api/search)
     if [ "$mode" = "search-down" ]; then exit 7; fi
@@ -313,6 +314,30 @@ assert_not_contains "H2: no state body" "$MSG" "STATE-BODY-MARKER"
 assert_eq "H2: no search call after an unreachable probe" "$(url_count /api/search)" "0"
 LOG=$(cat "$H/.um/hook.log" 2>/dev/null || true)
 assert_contains "H2: own log line says why" "$LOG" "cop-session-start ok sid=$SID search=skip-unreachable"
+
+echo "=== H2b: stopped by a signal mid-run, the probe hand-off file is removed ==="
+# Copilot stops a hook at its timeout; the entry script's own temp file must
+# not be left behind.
+H=$(fresh_home h2b)
+reset_calls slow
+H2B_TMP="$TMPDIR_ROOT/h2b-tmp"
+mkdir -p "$H2B_TMP"
+printf '%s' "$(cop_stdin "$SS_FIX")" > "$TMPDIR_ROOT/h2b-stdin"
+env -u CLAUDE_CWD -u UM_ENDPOINT -u UM_COMPOSE_DIR HOME="$H" PATH="$MOCK_BIN:$PATH" TMPDIR="$H2B_TMP" \
+  UM_SERVER_URL="http://mock.example:6335" UM_TOKEN_FILE="$H/.um/auth-token" \
+  bash "$SS" < "$TMPDIR_ROOT/h2b-stdin" > "$TMPDIR_ROOT/h2b-out" 2>/dev/null &
+H2B_PID=$!
+for _ in $(seq 1 100); do
+  [ -n "$(ls -A "$H2B_TMP" 2>/dev/null)" ] && break
+  sleep 0.1
+done
+assert_contains "H2b: the hand-off file exists while the hook runs" "$(ls -A "$H2B_TMP")" "tmp"
+kill -TERM "$H2B_PID" 2>/dev/null || true
+H2B_RC=0
+wait "$H2B_PID" || H2B_RC=$?
+assert_eq "H2b: exit 0 after TERM" "$H2B_RC" "0"
+assert_eq "H2b: one line of JSON after TERM" "$(cat "$TMPDIR_ROOT/h2b-out")" "{}"
+assert_eq "H2b: no temp file left behind" "$(ls -A "$H2B_TMP")" ""
 
 echo "=== H3: no endpoint configured ==="
 H=$(fresh_home h3)

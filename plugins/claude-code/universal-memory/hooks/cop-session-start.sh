@@ -36,7 +36,9 @@ source "$SCRIPT_DIR/lib/um-api.sh"
 source "$SCRIPT_DIR/lib/copilot.sh"
 
 OUT='{}'
-trap 'printf "%s\n" "$OUT"; exit 0' EXIT
+PROBE_FILE=""
+# The probe hand-off file (below) goes on every exit, a signal included.
+trap '[ -z "$PROBE_FILE" ] || rm -f "$PROBE_FILE" 2>/dev/null; printf "%s\n" "$OUT"; exit 0' EXIT
 trap 'exit 0' HUP INT TERM
 
 RAW=$(cat)
@@ -66,6 +68,7 @@ PROBE_CODE=""
 if [ -n "$PROBE_FILE" ]; then
   PROBE_CODE=$(cat "$PROBE_FILE" 2>/dev/null) || PROBE_CODE=""
   rm -f "$PROBE_FILE" 2>/dev/null || true
+  PROBE_FILE=""
 fi
 
 # Only with a prompt. user-prompt-submit.sh falls back to its raw stdin when
