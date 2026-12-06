@@ -369,6 +369,18 @@ if echo "$RT_OUT" | grep -q "delegate: installer/install-plugin-antigravity.sh";
 if ! echo "$RT_OUT" | grep -q "delegate: server/install.sh"; then pass "RT12: no server install"; else fail "RT12: the server was delegated"; fi
 rm -rf "$T"
 
+# ─── RT13: --remote with the GitHub Copilot plugin flag goes on to the plugin ─
+echo ""
+echo "=== RT13: --remote URL --plugin-copilot → remote flow, then the plugin ==="
+T=$(mktemp -d)
+mkdir -p "$T/bin" "$T/home/.copilot"
+run_remote "$T" UM_DRY_RUN=1 LOCALAPPDATA="$T/localappdata" -- --remote http://pi:6337 --yes --plugin-copilot
+if [ "$RT_RC" -eq 0 ]; then pass "RT13: exit 0"; else fail "RT13: exit $RT_RC (out: $RT_OUT)"; fi
+if echo "$RT_OUT" | grep -q "would: verify remote endpoint"; then pass "RT13: the remote flow ran first"; else fail "RT13: the remote flow did not run (out: $RT_OUT)"; fi
+if echo "$RT_OUT" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "RT13: the Copilot installer is delegated"; else fail "RT13: not delegated (out: $RT_OUT)"; fi
+if ! echo "$RT_OUT" | grep -q "delegate: server/install.sh"; then pass "RT13: no server install"; else fail "RT13: the server was delegated"; fi
+rm -rf "$T"
+
 # ─── Summary ─────────────────────────────────────────────────────────────────
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

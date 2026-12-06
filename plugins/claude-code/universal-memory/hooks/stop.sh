@@ -8,12 +8,14 @@
 # version did TRANSCRIPT=$(cat) and therefore never captured anything.)
 #
 # Behavior (all pinned by spec §5):
-#   - Three transcript dialects, ONE parser: Claude Code's transcript JSONL,
+#   - Four transcript dialects, ONE parser: Claude Code's transcript JSONL,
 #     Codex CLI's rollout JSONL (transcript_path is the rollout under Codex;
 #     its response_item/message records map to the same role/text tuple —
-#     2026-09-07, S29/S30) and Antigravity CLI's transcript_full.jsonl
-#     (2026-11-09, S32-S35; reached through agy-stop.sh, which translates
-#     Antigravity's hook input). Everything after the parser is shared.
+#     2026-09-07, S29/S30), Antigravity CLI's transcript_full.jsonl
+#     (2026-11-09, S32-S36; reached through agy-stop.sh, which translates
+#     Antigravity's hook input) and GitHub Copilot's events.jsonl
+#     (2026-12-02, S37-S40; reached through cop-stop.sh). Everything after
+#     the parser is shared.
 #   - Delta cursor at ~/.um/state/stop-cursor-<session_id> (raw transcript
 #     line number already captured). session_id validated ^[A-Za-z0-9._-]+$
 #     before ANY path use. Cursor absent/unreadable ⇒ bounded trailing window
@@ -157,14 +159,13 @@ if [ -z "$PROJECT" ]; then um_log "skip=guard-failed"; exit 0; fi
 # ---------------------------------------------------------------------------
 STATE_DIR="$HOME/.um/state"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
-for f in "$STATE_DIR"/stop-cursor-*; do
-  [ -f "$f" ] || continue
+# One find for the directory, not one per file: a spawn is ~40 ms on Windows
+# and every host's sessions leave a cursor here (#438 review R7).
+while IFS= read -r -d '' f; do
   sid_part="${f##*/stop-cursor-}"
   [[ "$sid_part" =~ ^[A-Za-z0-9._-]+$ ]] || continue
-  if [ -n "$(find "$f" -maxdepth 0 -mtime +7 2>/dev/null)" ]; then
-    rm -f "$f" 2>/dev/null || true
-  fi
-done
+  rm -f "$f" 2>/dev/null || true
+done < <(find "$STATE_DIR" -maxdepth 1 -type f -name 'stop-cursor-*' -mtime +7 -print0 2>/dev/null)
 
 CURSOR_FILE="$STATE_DIR/stop-cursor-$SESSION_ID"
 CURSOR=""
@@ -315,15 +316,67 @@ total = 0
 with fh:
     for lineno, raw in enumerate(fh, 1):
         total = lineno
+        terminated = raw.endswith("\n")
         raw = raw.strip()
         if not raw:
             continue
         try:
             e = json.loads(raw)
         except json.JSONDecodeError:
+            # Only the last line can lack its newline. Not yet JSON there means
+            # the host is still writing it: leave it out of END so the next
+            # fire reads it whole (#438 review R7).
+            if not terminated:
+                total = lineno - 1
+                break
             continue
         if cursor_n is not None and lineno > cursor_n:
             tail.append(e)
+        # GitHub Copilot: transcript_path is events.jsonl, one
+        # {type, data, id, timestamp, parentId} record per line, with a
+        # dotted type (CLI 1.0.83 and 1.0.121, VS Code 1.145.2; measured
+        # 2026-12-02 and 2026-12-05).
+        # Only two kinds are conversation: what the user typed
+        # (user.message data.content; transformedContent holds Copilot`s own
+        # wrappers) and a final reply (assistant.message). Everything else is
+        # not: hook.end holds every hook`s output, the state this plugin
+        # injected included; tool.* holds tool results; system.message is the
+        # system prompt. Within the two kinds, shapes that are not the user`s
+        # words or the final answer are dropped: any record from a sub-agent
+        # (agentId on the record; the older CLI marked replies with
+        # data.parentToolCallId) or from a replay checkpoint; a user.message
+        # with a source (hidden skill text, an inter-agent prompt), written by
+        # an agent (agentAuthored) or from autopilot; and a reply in a phase
+        # other than final_answer. A
+        # reply with no phase (the shape a non-GitHub backend was seen to
+        # send) counts only when it requests no tool: one that does is
+        # commentary before the tool call. A record TYPE nobody has measured
+        # yields less text (only the two kinds above are read). A new FIELD on
+        # those two kinds does not: the markers above are a deny-list, so a new
+        # marker a later CLI adds passes until it is measured and listed here.
+        t = e.get("type")
+        if isinstance(t, str) and "." in t:
+            d = e.get("data")
+            if not isinstance(d, dict) or not isinstance(d.get("content"), str):
+                continue
+            if e.get("agentId") or e.get("checkpoint"):
+                continue
+            if t == "user.message":
+                if d.get("source") or d.get("isAutopilotContinuation") or d.get("agentAuthored"):
+                    continue
+                role = "user"
+            elif t == "assistant.message":
+                if d.get("parentToolCallId") or d.get("phase") not in (None, "final_answer"):
+                    continue
+                if d.get("phase") is None and d.get("toolRequests"):
+                    continue
+                role = "assistant"
+            else:
+                continue
+            text = d["content"].strip()
+            if text:
+                msgs.append((lineno, role, text, e.get("timestamp")))
+            continue
         if e.get("isSidechain") or e.get("isMeta"):
             continue
         # Client-synthesized API-error lines pass naive type filters

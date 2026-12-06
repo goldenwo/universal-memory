@@ -927,6 +927,25 @@ printf '\nTest C5: unhealthy probe clears the cache\n'
   if [ -f "$FAKE_HOME/.um/state/probe-ok" ]; then fail "C5: cache cleared after an unhealthy probe" "still present"; else pass "C5: cache cleared after an unhealthy probe"; fi
 }
 
+# Test C6: UM_PROBE_RESULT_FILE is a host entry script's hand-off (today
+# Copilot's): it names an empty file the caller just made. An inherited value naming anything else (a
+# user's file, a folder, a path that does not exist) is never written.
+printf '\nTest C6: probe hand-off file only when it is an empty file\n'
+{
+  state_resp_file 2 "$TMPDIR_ROOT/respc6.json" >/dev/null
+  write_mock_api 200 "$TMPDIR_ROOT/respc6.json"
+  rm -f "$FAKE_HOME/.um/state/probe-ok"
+  : > "$TMPDIR_ROOT/c6-empty"
+  run_hook UM_PROBE_CACHE_MIN=0 UM_PROBE_RESULT_FILE="$TMPDIR_ROOT/c6-empty" >/dev/null
+  assert_not_empty "C6: an empty hand-off file gets the probe code" "$(cat "$TMPDIR_ROOT/c6-empty")"
+  printf 'keep me\n' > "$TMPDIR_ROOT/c6-user"
+  run_hook UM_PROBE_CACHE_MIN=0 UM_PROBE_RESULT_FILE="$TMPDIR_ROOT/c6-user" >/dev/null
+  assert_eq "C6: a non-empty file is left as it was" "$(cat "$TMPDIR_ROOT/c6-user")" "keep me"
+  rm -f "$TMPDIR_ROOT/c6-missing"
+  run_hook UM_PROBE_CACHE_MIN=0 UM_PROBE_RESULT_FILE="$TMPDIR_ROOT/c6-missing" >/dev/null
+  if [ -e "$TMPDIR_ROOT/c6-missing" ]; then fail "C6: a missing path is not created" "created"; else pass "C6: a missing path is not created"; fi
+}
+
 printf 'Results: %d passed, %d failed\n' "$PASS" "$FAIL"
 
 if [ "${#FAILURES[@]}" -gt 0 ]; then

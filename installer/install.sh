@@ -13,6 +13,7 @@
 #   --plugin-cc     Install the Claude Code plugin (through Claude Code's marketplace)
 #   --plugin-codex  Install the Codex CLI plugin (through Codex's marketplace)
 #   --plugin-antigravity  Install the Antigravity plugin (through `agy plugin install`)
+#   --plugin-copilot  Install the GitHub Copilot CLI plugin (through Copilot's marketplace)
 #   --cli           Install the um CLI tool
 #   --all           Install all detected components (default when no flags + non-TTY)
 #   --interactive   Launch the interactive wizard
@@ -84,6 +85,7 @@ INSTALL_SERVER=0
 INSTALL_PLUGIN_CC=0
 INSTALL_PLUGIN_CODEX=0
 INSTALL_PLUGIN_ANTIGRAVITY=0
+INSTALL_PLUGIN_COPILOT=0
 INSTALL_CLI=0
 INSTALL_ALL=0
 FORCE_WIZARD=0
@@ -104,6 +106,7 @@ while [[ $# -gt 0 ]]; do
     --plugin-cc)     INSTALL_PLUGIN_CC=1 ;;
     --plugin-codex)  INSTALL_PLUGIN_CODEX=1 ;;
     --plugin-antigravity) INSTALL_PLUGIN_ANTIGRAVITY=1 ;;
+    --plugin-copilot) INSTALL_PLUGIN_COPILOT=1 ;;
     --cli)           INSTALL_CLI=1 ;;
     --all)           INSTALL_ALL=1 ;;
     --yes|-y)        ASSUME_YES=1; COMMON_ARGS+=("$1") ;;
@@ -139,6 +142,7 @@ Component flags:
   --plugin-cc       Install the Claude Code plugin
   --plugin-codex    Install the Codex CLI plugin (skipped if Codex is absent)
   --plugin-antigravity  Install the Antigravity plugin (skipped if Antigravity is absent)
+  --plugin-copilot  Install the GitHub Copilot CLI plugin (skipped if Copilot is absent)
   --cli             Install the um CLI tool
   --all             Install all detected components
 
@@ -297,7 +301,7 @@ if [[ $REMOTE_MODE -eq 1 ]]; then
   run_remote_flow
   # Remote-only invocation: done. With component flags, fall through so e.g.
   # `--remote URL --plugin-cc` also installs the plugin against that server.
-  if [[ $INSTALL_SERVER -eq 0 && $INSTALL_PLUGIN_CC -eq 0 && $INSTALL_PLUGIN_CODEX -eq 0 && $INSTALL_PLUGIN_ANTIGRAVITY -eq 0 && $INSTALL_CLI -eq 0 && $INSTALL_ALL -eq 0 && $FORCE_WIZARD -eq 0 ]]; then
+  if [[ $INSTALL_SERVER -eq 0 && $INSTALL_PLUGIN_CC -eq 0 && $INSTALL_PLUGIN_CODEX -eq 0 && $INSTALL_PLUGIN_ANTIGRAVITY -eq 0 && $INSTALL_PLUGIN_COPILOT -eq 0 && $INSTALL_CLI -eq 0 && $INSTALL_ALL -eq 0 && $FORCE_WIZARD -eq 0 ]]; then
     exit 0
   fi
 fi
@@ -328,6 +332,13 @@ _antigravity_present() {
   command -v agy >/dev/null 2>&1 || _agy_under_localappdata || [[ -d "${HOME:-}/.gemini/antigravity-cli" ]]
 }
 
+# GitHub Copilot counts as present with its CLI on PATH (the plugin installs
+# through it), or with its home alone (install-plugin-copilot.sh then prints
+# the commands). The home is $COPILOT_HOME when set, as Copilot reads it.
+_copilot_present() {
+  command -v copilot >/dev/null 2>&1 || [[ -d "${COPILOT_HOME:-${HOME:-}/.copilot}" ]]
+}
+
 # ─── Prerequisites check ──────────────────────────────────────────────────────
 # Determine which tools are actually needed based on what we're installing. The
 # wizard calls this as soon as the components are chosen, so a missing tool stops
@@ -336,7 +347,7 @@ check_prereqs() {
   local need_git=0 need_docker=0 need_python3=0
   # Server and plugins need git (for the installer's own checkout); only the server
   # runs Docker. The plugins install through the claude, codex and agy CLIs.
-  [[ $INSTALL_SERVER -eq 1 || $INSTALL_PLUGIN_CC -eq 1 || $INSTALL_PLUGIN_CODEX -eq 1 || $INSTALL_PLUGIN_ANTIGRAVITY -eq 1 ]] && need_git=1
+  [[ $INSTALL_SERVER -eq 1 || $INSTALL_PLUGIN_CC -eq 1 || $INSTALL_PLUGIN_CODEX -eq 1 || $INSTALL_PLUGIN_ANTIGRAVITY -eq 1 || $INSTALL_PLUGIN_COPILOT -eq 1 ]] && need_git=1
   [[ $INSTALL_SERVER -eq 1 ]] && need_docker=1
   # The CLI and server/install.sh both run python3 with PyYAML (server/install.sh
   # refuses to continue without it).
@@ -411,7 +422,7 @@ _um_capture_default() {
 # Mode selection
 if [[ $FORCE_WIZARD -eq 1 ]]; then
   MODE=wizard
-elif [[ $INSTALL_SERVER -eq 0 && $INSTALL_PLUGIN_CC -eq 0 && $INSTALL_PLUGIN_CODEX -eq 0 && $INSTALL_PLUGIN_ANTIGRAVITY -eq 0 && $INSTALL_CLI -eq 0 && $INSTALL_ALL -eq 0 ]]; then
+elif [[ $INSTALL_SERVER -eq 0 && $INSTALL_PLUGIN_CC -eq 0 && $INSTALL_PLUGIN_CODEX -eq 0 && $INSTALL_PLUGIN_ANTIGRAVITY -eq 0 && $INSTALL_PLUGIN_COPILOT -eq 0 && $INSTALL_CLI -eq 0 && $INSTALL_ALL -eq 0 ]]; then
   if [[ -t 0 && $ASSUME_YES -eq 0 ]]; then
     MODE=wizard
   else
@@ -444,6 +455,7 @@ if [[ $MODE == wizard ]]; then
         INSTALL_PLUGIN_CC=$DETECTED_CC
         INSTALL_PLUGIN_CODEX=$DETECTED_CODEX
         INSTALL_PLUGIN_ANTIGRAVITY=$DETECTED_ANTIGRAVITY
+        INSTALL_PLUGIN_COPILOT=$DETECTED_COPILOT
         INSTALL_CLI=1
         [[ $DETECTED_DOCKER -eq 0 ]] && echo "[wizard] WARNING: Docker not detected — 'Everything' choice skips server install. Install Docker and re-run, or choose 4 (Just server) after installing Docker." >&2
         ;;
@@ -457,6 +469,7 @@ if [[ $MODE == wizard ]]; then
         wizard_confirm "Install Claude Code plugin?" && INSTALL_PLUGIN_CC=1
         wizard_confirm "Install Codex plugin?" && INSTALL_PLUGIN_CODEX=1
         wizard_confirm "Install Antigravity plugin?" && INSTALL_PLUGIN_ANTIGRAVITY=1
+        wizard_confirm "Install GitHub Copilot plugin?" && INSTALL_PLUGIN_COPILOT=1
         wizard_confirm "Install um CLI?" && INSTALL_CLI=1
         ;;
   esac
@@ -484,6 +497,7 @@ if [[ $INSTALL_ALL -eq 1 ]]; then
   command -v claude >/dev/null 2>&1 && INSTALL_PLUGIN_CC=1  # the plugin installs through the claude CLI
   _codex_present && INSTALL_PLUGIN_CODEX=1
   _antigravity_present && INSTALL_PLUGIN_ANTIGRAVITY=1
+  _copilot_present && INSTALL_PLUGIN_COPILOT=1
   INSTALL_CLI=1
 fi
 
@@ -625,6 +639,13 @@ if [[ $INSTALL_PLUGIN_ANTIGRAVITY -eq 1 ]]; then
     echo "[install] Antigravity not found (no agy on PATH or under %LOCALAPPDATA%, no ~/.gemini/antigravity-cli) — soft-skipping Antigravity plugin" >&2
   else
     _delegate "installer/install-plugin-antigravity.sh" ${COMMON_ARGS[@]+"${COMMON_ARGS[@]}"} ${PLUGIN_ARGS[@]+"${PLUGIN_ARGS[@]}"}
+  fi
+fi
+if [[ $INSTALL_PLUGIN_COPILOT -eq 1 ]]; then
+  if ! _copilot_present; then
+    echo "[install] GitHub Copilot not found (no copilot CLI, no Copilot home at ${COPILOT_HOME:-${HOME:-}/.copilot}) — soft-skipping GitHub Copilot plugin" >&2
+  else
+    _delegate "installer/install-plugin-copilot.sh" ${COMMON_ARGS[@]+"${COMMON_ARGS[@]}"} ${PLUGIN_ARGS[@]+"${PLUGIN_ARGS[@]}"}
   fi
 fi
 if [[ $INSTALL_CLI -eq 1 ]]; then

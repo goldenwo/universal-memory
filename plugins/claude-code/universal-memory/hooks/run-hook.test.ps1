@@ -21,6 +21,12 @@
 # measured 2026-11-09). Case 15 runs each of those commands that way with stub scripts, case 16
 # pins what a failing script causes, and case 14b runs the real agy-session-start.sh.
 #
+# GitHub Copilot (#410) is a third caller, through hooks/copilot-hooks.json. It runs a hook's
+# powershell field as  powershell.exe -nop -nol -c "<command>"  from the plugin root, with
+# ${CLAUDE_PLUGIN_ROOT} put in first (CLI 1.0.83, measured 2026-12-02). Case 17 runs each of
+# those commands that way from a root holding a space and an '&', and case 14c runs the real
+# cop-session-start.sh.
+#
 # Harness rules, both learned the hard way (2026-09-22):
 #  - Variables are set on THIS process and inherited. Rebuilding a child's environment through
 #    ProcessStartInfo.EnvironmentVariables made cmd and bash lookups fail intermittently.
@@ -132,7 +138,11 @@ function Invoke-Direct([string]$Shape, [string]$Command, [string]$Cwd, [hashtabl
     try {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         if ($Shape -eq 'CMD') { $psi.FileName = $env:ComSpec; $psi.Arguments = '/C "' + $Command + '"' }
-        else {
+        elseif ($Shape -eq 'COP') {
+            # GitHub Copilot: Windows PowerShell with -nop -nol -c, the command as ONE argument.
+            $psi.FileName = $psExe
+            $psi.Arguments = '-nop -nol -c "' + ($Command -replace '"', '\"') + '"'
+        } else {
             $psi.FileName = if ($Shape -eq 'PS') { $psExe } else { $pwshExe }
             $psi.Arguments = '-NoProfile -Command "' + ($Command -replace '"', '\"') + '"'
         }
@@ -663,6 +673,29 @@ server.serve_forever()
             Check (($served -match 'GET /api/state/proj329') -and ($served -match 'POST /api/search')) "#410 the state fetch and the first-prompt search both reached the fixture server (served: $served)"
             $log410 = Hook-LogText $home329
             Check ($log410 -match 'agy-session-start ok sid=conv-410') "#410 the entry script logged its own line under the profile folder's .um (HOME was removed)"
+
+            # 14c. #410: this checkout's REAL cop-session-start.sh through the copilot-hooks.json
+            #      powershell command, run as GitHub Copilot runs it (case 17), against the same
+            #      server. Copilot hands the model only a top-level additionalContext, and parses the
+            #      hook's stdout as JSON: one LF-terminated line, no byte-order mark, no carriage
+            #      return. The search POST gets the server's 400; the state must still arrive.
+            $copStart = ([System.IO.File]::ReadAllText((Join-Path $here 'copilot-hooks.json')) | ConvertFrom-Json).hooks.sessionStart[0].powershell.Replace('${CLAUDE_PLUGIN_ROOT}', $pluginRoot)
+            $payloadCop = Join-Bytes @('{"sessionId":"cop-410","timestamp":1796262638385,"cwd":"', $projJson, '","source":"new","initialPrompt":"what is the state of proj329?"}')
+            Remove-Item -LiteralPath $serverLog -ErrorAction SilentlyContinue
+            $savedPayload = $payload
+            try { $payload = $payloadCop; $r = Invoke-Direct 'COP' $copStart $pluginRoot $vars329 } finally { $payload = $savedPayload }
+            $served = if (Test-Path -LiteralPath $serverLog) { ([System.IO.File]::ReadAllText($serverLog) -replace '\s+', ' ').Trim() } else { '' }
+            $bytes = $r.Out
+            $oneLine = ($bytes.Length -gt 2) -and ($bytes[0] -eq 0x7B) -and ($bytes[$bytes.Length - 1] -eq 0x0A) -and
+                       (-not ($bytes -contains [byte]0x0D)) -and ((@($bytes | Where-Object { $_ -eq 0x0A })).Count -eq 1)
+            Check (($r.Exit -eq 0) -and $oneLine) "#410 the real cop-session-start.sh as GitHub Copilot runs it: exit 0, stdout is one LF-terminated line starting with '{', no byte-order mark, no carriage return ($($bytes.Length) bytes, exit $($r.Exit))"
+            $copOut = $null
+            try { $copOut = [System.Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json } catch { $copOut = $null }
+            $copKeys = if ($copOut) { @($copOut.PSObject.Properties.Name) -join ',' } else { '' }
+            $copCtx = if ($copOut -and ($copKeys -eq 'additionalContext')) { [string]$copOut.additionalContext } else { '' }
+            Check ($copCtx.Contains($wantTitle) -and $copCtx.Contains($wantLine)) "#410 a top-level additionalContext, alone, carrying the state's UTF-8 text unchanged (keys: '$copKeys', context length $($copCtx.Length))"
+            Check (($served -match 'GET /api/state/proj329') -and ($served -match 'POST /api/search')) "#410 Copilot: the state fetch and the first-prompt search both reached the fixture server (served: $served)"
+            Check ((Hook-LogText $home329) -match 'cop-session-start ok sid=cop-410') '#410 Copilot: the entry script logged its own line'
         } finally {
             try { $srv.Kill(); [void]$srv.WaitForExit(5000) } catch { }
         }
@@ -714,6 +747,43 @@ server.serve_forever()
     $secondHalfRan = ($errSeen.Length -gt 0) -or -not (Same-Bytes $r.Out $stdoutFixture)
     Write-Output ('NOTE: a failing Antigravity entry script runs the second half here: exit ' + $r.Exit + ', ' + $r.Out.Length + ' stdout bytes (the script wrote ' + $stdoutFixture.Length + '), stderr: ' + $errSeen.Substring(0, [Math]::Min(160, $errSeen.Length)))
     Check ((Ran 'agy-stop.sh') -and $secondHalfRan) 'Antigravity: a script that exits 1 makes cmd run the second half of the command (the reason the entry scripts always exit 0)'
+
+    # 17. #410: each powershell command in hooks/copilot-hooks.json, run the way GitHub Copilot runs
+    #     one on Windows (CLI 1.0.83, measured 2026-12-02): powershell.exe -nop -nol -c "<command>"
+    #     with ${CLAUDE_PLUGIN_ROOT} put in first and the plugin root as the working directory. The
+    #     root holds a space and an '&', as under a profile like Tom & Jerry, and then a '$' and a
+    #     '$(...)', which PowerShell would expand inside a double-quoted string (a profile like
+    #     Jo$hn). Stub entry scripts: stdin reaches the script byte-exact, stdout comes back
+    #     byte-exact, exit 0.
+    $copJson = [System.IO.File]::ReadAllText((Join-Path $here 'copilot-hooks.json')) | ConvertFrom-Json
+    $copScripts = @('cop-session-start.sh', 'cop-stop.sh', 'cop-session-end.sh')
+    $copEvents = @($copJson.hooks.PSObject.Properties)
+    Check ($copEvents.Count -eq 3) "Copilot copilot-hooks.json: three events found ($($copEvents.Count))"
+    $copRoots = [ordered]@{
+        "a space and '&'"  = 'Users\Tom & Jerry\.copilot\installed-plugins\universal-memory\universal-memory'
+        "'`$' and '`$(1+1)'" = 'Users\Jo$hn $(1+1)\.copilot\installed-plugins\universal-memory\universal-memory'
+    }
+    foreach ($rootKind in $copRoots.Keys) {
+        $copRoot = Join-Path $tmp $copRoots[$rootKind]
+        $copHooks = Join-Path $copRoot 'hooks'
+        New-Item -ItemType Directory -Path $copHooks -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $fixHooks 'run-hook.cmd') -Destination $copHooks
+        foreach ($s in $copScripts) { [System.IO.File]::WriteAllText((Join-Path $copHooks $s), $stub, $utf8) }
+        foreach ($event in $copEvents) {
+            $cmd = $event.Value[0].powershell.Replace('${CLAUDE_PLUGIN_ROOT}', $copRoot)
+            $s = ($copScripts | Where-Object { $cmd.EndsWith(" $_") } | Select-Object -First 1)
+            Reset $s
+            $r = Invoke-Direct 'COP' $cmd $copRoot $base
+            Check (($r.Exit -eq 0) -and (Ran $s) -and (Same-Bytes $r.Out $stdoutFixture)) "Copilot $($event.Name): powershell -nop -nol -c from a plugin root with $rootKind`: exit 0, stdin + stdout byte-exact"
+
+            # Control: the same command without the quotes round the launcher's path. The case above
+            # must be able to fail, so it must here.
+            Reset $s
+            $unquoted = $cmd.Replace('call "', 'call ').Replace('.cmd " ', '.cmd ')
+            $rb = Invoke-Direct 'COP' $unquoted $copRoot $base
+            Check (($unquoted -ne $cmd) -and -not (Test-Path -LiteralPath (Received $s))) "Copilot $($event.Name) control ($rootKind): without the quotes the script never runs (exit $($rb.Exit))"
+        }
+    }
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     if ($cp0) { try { & $env:ComSpec /d /c "chcp $cp0 >nul" } catch { } }

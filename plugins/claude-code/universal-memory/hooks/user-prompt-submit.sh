@@ -138,14 +138,13 @@ STATE_DIR="$HOME/.um/state"
 COUNTER_FILE="$STATE_DIR/prompt-count-$SESSION_ID"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 
-for f in "$STATE_DIR"/prompt-count-*; do
-  [ -f "$f" ] || continue
+# One find for the directory, not one per file: a spawn is ~40 ms on Windows
+# and every host's sessions leave a counter here (#438 review R7).
+while IFS= read -r -d '' f; do
   sid_part="${f##*/prompt-count-}"
   [[ "$sid_part" =~ ^[A-Za-z0-9._-]+$ ]] || continue
-  if [ -n "$(find "$f" -maxdepth 0 -mtime +7 2>/dev/null)" ]; then
-    rm -f "$f" 2>/dev/null || true
-  fi
-done
+  rm -f "$f" 2>/dev/null || true
+done < <(find "$STATE_DIR" -maxdepth 1 -type f -name 'prompt-count-*' -mtime +7 -print0 2>/dev/null)
 
 current_count=0
 if [ -f "$COUNTER_FILE" ]; then

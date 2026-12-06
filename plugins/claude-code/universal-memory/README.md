@@ -42,6 +42,10 @@ Antigravity's CLI loads this same folder too, through `.antigravity-plugin/plugi
 the `hooks.json` at the plugin root: `bash installer/install.sh --plugin-antigravity` from a
 repo checkout. See [Antigravity](#antigravity).
 
+GitHub Copilot's CLI loads it as well, through `.github/plugin/plugin.json` and
+`hooks/copilot-hooks.json`: `bash installer/install.sh --plugin-copilot` from a repo checkout.
+See [GitHub Copilot](#github-copilot).
+
 ## First run: `/um-setup`
 
 A fresh install ships hooks but no config. Run **`/um-setup`** once (or
@@ -165,6 +169,38 @@ capture and recall logic is the one the other hosts run. What differs:
 - **Slash commands.** Antigravity does not load this plugin's `commands/`, so `/um-setup`,
   `/um-checkpoint` and `/um-preview` do not exist there. The skills load as
   `/universal-memory:create-adr` and `/universal-memory:create-remember`.
+
+### GitHub Copilot
+
+Copilot prefers `.github/plugin/plugin.json` to this folder's other manifests, and that
+manifest names `hooks/copilot-hooks.json`, so Copilot never runs `hooks/hooks.json`. The hooks
+field stays out of `.claude-plugin/plugin.json`: Codex reads that manifest and would use the
+field in place of `hooks/hooks.json`. Tested on the Copilot CLI 1.0.83 and 1.0.121 on Windows; macOS,
+Linux and VS Code's agent mode are untested.
+
+| Copilot event | Script | What it does |
+|---|---|---|
+| **sessionStart** | `cop-session-start.sh` | Fires once per session, at the first prompt, and carries that prompt. Runs `session-start.sh`, then `user-prompt-submit.sh`, and returns both results as one top-level `additionalContext` (the only output Copilot hands the model) |
+| **agentStop** | `cop-stop.sh` | Fires after every turn. Runs `stop.sh`, which reads Copilot's `events.jsonl` as a fourth format: only `user.message` and `assistant.message` records, never hook, tool or system records |
+| **sessionEnd** | `cop-session-end.sh` | Runs `session-end.sh`, which asks for a checkpoint |
+
+The three `cop-` scripts only translate Copilot's hook input and output (`lib/copilot.sh`);
+the capture and recall logic is the one the other hosts run. What differs:
+
+- **The server's address must be saved in `~/.um/endpoint`**, as under Antigravity.
+- **Session end is best-effort.** On an interactive `/exit` Copilot gives the hook about 1.5 s,
+  PowerShell start-up included, and then stops it and its children. The per-turn capture does
+  not depend on it; the server's idle sweep writes the summary when the checkpoint is lost.
+- **Windows.** Copilot runs the `powershell` field as `powershell.exe -nop -nol -c`, so the
+  command is `cmd --% /d /c call "<root>/hooks/run-hook.cmd " cop-<x>.sh` and needs Git for
+  Windows, as under Codex. The `--%` makes PowerShell pass the rest unread, so a `$` in the
+  plugin's path is not expanded. macOS and Linux use the `bash` field.
+- **Failures are silent in the session.** Copilot records each hook run as a `hook.end` record
+  in the session's `events.jsonl`. The hooks log their own line per run to `~/.um/hook.log`:
+  `cop-session-start ok sid=<session>`, `cop-stop ok sid=<session>` and
+  `cop-session-end ok sid=<session>`.
+- **Updates.** Run the installer again: it updates the marketplace and installs again.
+  `copilot plugin uninstall universal-memory` removes it.
 
 ## The `um` CLI
 
