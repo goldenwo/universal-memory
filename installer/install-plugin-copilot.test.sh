@@ -461,9 +461,16 @@ echo ""
 echo "=== N8: every copilot call reads /dev/null ==="
 new_case n8; make_fakecopilot "$T/bin"
 # Through a pipe that never closes: a call reading the installer's stdin would
-# wait for ever; timeout ends it at 20 s.
-# shellcheck disable=SC2016  # $1 and $2 expand in the inner bash
-_tx_capture N8 bash -c 'sleep 60 | timeout 20 env PATH="$1/bin:/usr/bin:/bin" HOME="$1/home" COPILOT_HOME="$1/copilothome" LOCALAPPDATA="$1/localappdata" UM_TEST_COP_READ_STDIN=1 bash "$2" --yes' _ "$T" "$PLUGIN_COPILOT_SH"
+# wait for ever; timeout(1) ends it at 20 s. macOS has no timeout: there a perl
+# alarm that survives exec does the same (POSIX keeps it; MSYS does not, which
+# is why timeout comes first).
+if command -v timeout >/dev/null 2>&1; then
+  N8_LIMIT=(timeout 20)
+else
+  N8_LIMIT=(perl -e 'alarm shift; exec @ARGV' 20)
+fi
+# shellcheck disable=SC2016  # $1, $2 and ${@:3} expand in the inner bash
+_tx_capture N8 bash -c 'sleep 60 | "${@:3}" env PATH="$1/bin:/usr/bin:/bin" HOME="$1/home" COPILOT_HOME="$1/copilothome" LOCALAPPDATA="$1/localappdata" UM_TEST_COP_READ_STDIN=1 bash "$2" --yes' _ "$T" "$PLUGIN_COPILOT_SH" "${N8_LIMIT[@]}"
 assert_exit_zero "N8: exits 0, not killed by the timeout" "$TX_EXIT_N8"
 
 # ─── N9: no ~/.um/endpoint ───────────────────────────────────────────────────
