@@ -63,6 +63,15 @@ REPO="${UM_REPO_URL:-https://github.com/goldenwo/universal-memory.git}"
 SELF_ROOT=""
 if [[ -f "${BASH_SOURCE[0]:-}" ]]; then
   _self_src="${BASH_SOURCE[0]}"
+  # On Git Bash and Cygwin the path can arrive with backslashes (PowerShell or
+  # cmd running bash.exe "C:\...\installer\install.sh"), and there they separate
+  # directories. Read as one name, the script's directory became the working
+  # directory and the installer cloned a second copy into ~/universal-memory
+  # without a note. Elsewhere a backslash is an ordinary character in a name
+  # and is left alone. $OSTYPE is bash's own, so this still needs no tool.
+  case "${OSTYPE:-}" in
+    msys*|cygwin*) _self_src="${_self_src//\\//}" ;;
+  esac
   case "$_self_src" in
     */*) _self_src_dir="${_self_src%/*}"; _self_src_dir="${_self_src_dir:-/}" ;;
     *)   _self_src_dir="." ;;
