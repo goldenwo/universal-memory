@@ -932,6 +932,35 @@ if [ "$TSC_RC" -ne 0 ] && echo "$TSC_OUT" | grep -q "exists but is not a git clo
 TSC_OUT=$(cd "$TSC/clone" && env CDPATH=".:$TSC" PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash installer/install.sh --server --yes 2>&1) || true
 if echo "$TSC_OUT" | grep -qx "SERVER-FROM $TSC/clone" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: CDPATH does not break detection"; else fail "T-SELF-CLONE: CDPATH (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
+# A script path with backslashes, as PowerShell or cmd hand one to bash.exe
+# ("C:\...\installer\install.sh"): on Git Bash and Cygwin they separate
+# directories. The directory test found no `/`, took the working directory for
+# the script's own, and the installer cloned a second copy into
+# ~/universal-memory with no note (2026-12-06, a real Copilot plugin install).
+# The second spelling has a backslash only before the file name.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    for _tsc_win in "$(cygpath -w "$TSC/clone/installer/install.sh")" "$(cygpath -m "$TSC/clone/installer")\\install.sh"; do
+      rm -rf "$TSC/home/universal-memory"; : > "$TSC/git.log"
+      TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
+        bash "$_tsc_win" --server --yes 2>&1) || true
+      _tsc_from=$(echo "$TSC_OUT" | sed -n 's/^SERVER-FROM //p' | head -n 1)
+      if [ -n "$_tsc_from" ] && [ "$_tsc_from" -ef "$TSC/clone" ] && [ ! -s "$TSC/git.log" ] && [ ! -e "$TSC/home/universal-memory" ]; then pass "T-SELF-CLONE: a backslash script path finds its own clone ($_tsc_win)"; else fail "T-SELF-CLONE: backslash script path $_tsc_win (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
+    done
+    rm -rf "$TSC/home/universal-memory"
+    ;;
+  *)
+    # Elsewhere a backslash is an ordinary character in a name, so a clone
+    # under a directory named with one is found whole, not split at it.
+    _tsc_bs="$TSC/back\\slash"
+    mkdir -p "$_tsc_bs/installer" "$_tsc_bs/server" "$_tsc_bs/.git"
+    cp "$INSTALLER" "$_tsc_bs/installer/install.sh"; cp "$TSC/clone/server/install.sh" "$_tsc_bs/server/install.sh"
+    : > "$TSC/git.log"
+    TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
+      bash "$_tsc_bs/installer/install.sh" --server --yes 2>&1) || true
+    if echo "$TSC_OUT" | grep -qxF "SERVER-FROM $_tsc_bs" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: off Windows a backslash in a directory name is not a separator"; else fail "T-SELF-CLONE: backslash in a directory name (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
+    ;;
+esac
 # Control: piped (curl | bash) has no script file, so ~/universal-memory stays the default.
 TSC_OUT=$(cd "$TSC/clone" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash -s -- --server --yes --dry-run < "$INSTALLER" 2>&1) || true
