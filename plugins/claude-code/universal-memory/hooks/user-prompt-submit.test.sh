@@ -163,6 +163,18 @@ reset_counter() {
   rm -f "$COUNTER_FILE"
 }
 
+# Helper: make_dir_link <target_dir> <link> — a link to a directory: a
+# symlink, or on Windows, where Git Bash's `ln -s` copies instead, a junction
+# (no privilege needed). rc 1 where neither can be made.
+make_dir_link() {
+  local target="$1" link="$2"
+  if ln -s "$target" "$link" 2>/dev/null && [ -L "$link" ]; then return 0; fi
+  rm -rf "$link"
+  command -v cygpath >/dev/null 2>&1 || return 1
+  cmd //c mklink //J "$(cygpath -w "$link")" "$(cygpath -w "$target")" >/dev/null 2>&1 || return 1
+  [ -d "$link" ]
+}
+
 # Helper: run hook with given stdin, returns output.
 # UM_SERVER_URL pinned empty so a developer-shell export can't shadow the
 # test's UM_ENDPOINT tier.
@@ -605,6 +617,47 @@ printf '\nTest 11b: stale counter sweep is one find\n'
     fail "T11b: left=$left (want 0) kept=$kept (want 8)"
   fi
   rm -f "$STATE_DIR"/prompt-count-fresh11b-*
+}
+
+# ---------------------------------------------------------------------------
+# Test 11c: the sweep still runs when ~/.um/state is itself a link to a
+# directory (a symlink, or a junction on Windows). find does not follow a link
+# named as its start folder unless the path ends in a slash, so the one-find
+# sweep saw an empty directory there and old counters were never removed.
+# ---------------------------------------------------------------------------
+printf '\nTest 11c: stale counter sweep when ~/.um/state is a link\n'
+{
+  write_mock_curl "$(make_search_response_empty)"
+  linked_home="$TMPDIR_ROOT/home-linked"
+  mkdir -p "$linked_home/.um" "$linked_home/state-real"
+  if make_dir_link "$linked_home/state-real" "$linked_home/.um/state"; then
+    stale="$linked_home/state-real/prompt-count-old-linked"
+    fresh="$linked_home/state-real/prompt-count-fresh-linked"
+    printf '3\n' > "$stale"
+    printf '2\n' > "$fresh"
+    touch -d '10 days ago' "$stale" 2>/dev/null || touch -t "$(date -v-10d +%Y%m%d%H%M 2>/dev/null || echo 202601010000)" "$stale"
+    real_home="$HOME"
+    HOME="$linked_home"
+    run_hook "Sweep through a linked state folder" >/dev/null
+    HOME="$real_home"
+    if [ -f "$stale" ]; then
+      fail "T11c: stale counter (>7d) not swept through the link"
+    else
+      pass "T11c: stale counter swept through the link"
+    fi
+    if [ -f "$fresh" ]; then
+      pass "T11c: fresh counter preserved"
+    else
+      fail "T11c: fresh counter wrongly deleted"
+    fi
+    if [ -f "$linked_home/state-real/prompt-count-test-session-abc123" ]; then
+      pass "T11c: this session's counter written through the link"
+    else
+      fail "T11c: this session's counter not written through the link"
+    fi
+  else
+    fail "T11c: a directory link could not be made (neither ln -s nor a junction)"
+  fi
 }
 
 # ---------------------------------------------------------------------------

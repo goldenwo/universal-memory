@@ -163,6 +163,18 @@ native_path() {
   else printf '%s' "$1"; fi
 }
 
+# make_dir_link <target_dir> <link> — a link to a directory: a symlink, or on
+# Windows, where Git Bash's `ln -s` copies instead, a junction (no privilege
+# needed). rc 1 where neither can be made.
+make_dir_link() {
+  local target="$1" link="$2"
+  if ln -s "$target" "$link" 2>/dev/null && [ -L "$link" ]; then return 0; fi
+  rm -rf "$link"
+  command -v cygpath >/dev/null 2>&1 || return 1
+  cmd //c mklink //J "$(cygpath -w "$link")" "$(cygpath -w "$target")" >/dev/null 2>&1 || return 1
+  [ -d "$link" ]
+}
+
 MOCK_BIN="$TMPDIR_ROOT/mock_bin"
 CAP_DIR="$TMPDIR_ROOT/captured"
 mkdir -p "$MOCK_BIN" "$CAP_DIR"
@@ -618,6 +630,29 @@ S10B_LEFT=$(find "$H/.um/state" -name 'stop-cursor-old-*' | wc -l | tr -d ' ')
 assert_eq "S10b: every >7d-old cursor swept" "$S10B_LEFT" "0"
 S10B_KEPT=$(find "$H/.um/state" -name 'stop-cursor-fresh-*' | wc -l | tr -d ' ')
 assert_eq "S10b: every fresh cursor kept" "$S10B_KEPT" "8"
+
+# S10c: the sweep still runs when ~/.um/state is itself a link to a directory
+# (a symlink, or a junction on Windows). find does not follow a link named as
+# its start folder unless the path ends in a slash, so the one-find sweep saw
+# an empty directory there and old cursors were never removed.
+echo "=== S10c: cursor age sweep when ~/.um/state is a link ==="
+H=$(fresh_home s10c)
+mkdir -p "$H/.um" "$H/state-real"
+if make_dir_link "$H/state-real" "$H/.um/state"; then
+  printf '5' > "$H/state-real/stop-cursor-old-linked";   touch -d "@$OLD_TS" "$H/state-real/stop-cursor-old-linked"
+  printf '5' > "$H/state-real/stop-cursor-fresh-linked"
+  TP="$TMPDIR_ROOT/s10c-transcript.jsonl"
+  write_transcript "$TP" 1 "s10c"
+  STDIN=$(make_stdin "$SID" "$(native_path "$TP")" "$(native_path "$CWD_N")")
+  reset_calls
+  run_stop "$H" "$STDIN"
+  assert_eq "S10c: exit 0" "$RUN_EXIT" "0"
+  assert_file_missing "S10c: >7d-old cursor swept through the link" "$H/state-real/stop-cursor-old-linked"
+  assert_file_exists  "S10c: fresh cursor kept" "$H/state-real/stop-cursor-fresh-linked"
+  assert_file_exists  "S10c: this session's cursor written through the link" "$H/state-real/stop-cursor-$SID"
+else
+  fail "S10c: a directory link could be made" "neither ln -s nor a junction worked"
+fi
 
 # ===========================================================================
 # S11: stop_hook_active=true ⇒ exit 0, zero POSTs
