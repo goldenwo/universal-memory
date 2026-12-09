@@ -335,6 +335,28 @@ T7_SOURCE_EXIT=$?
 assert_exit_zero "T7: rc file sources cleanly after single-quote value written" "$T7_SOURCE_EXIT"
 assert_eq "T7: UM_LIB_DIR round-trips through rc correctly" "$T7_SOURCE_OUT" "$T7_SQ_LIB"
 
+# ─── T7b: the library folder is a link to a folder ───────────────────────────
+# A symlink, or a junction on Windows. find does not follow a link named as
+# its start folder unless the path ends in a slash, so the count of copied
+# libraries read 0 there and a good install was reported as a failed copy.
+echo ""
+echo "=== T7b: UM_LIB_DIR is a link to a folder ==="
+T7B="$TMPROOT/t7b"
+T7B_HOME="$T7B/home"
+mkdir -p "$T7B_HOME" "$T7B/lib-real"
+touch "$T7B_HOME/.bashrc"
+make_fakepython3 "$T7B/bin"
+if make_dir_link "$T7B/lib-real" "$T7B/lib-link"; then
+  _tx_capture T7B env PATH="$T7B/bin:$PATH" HOME="$T7B_HOME" UM_LIB_DIR="$T7B/lib-link" \
+    bash "$INSTALL_CLI" --yes
+  _dump_on_fail T7B
+  assert_exit_zero "T7b: install exits 0" "$TX_EXIT_T7B"
+  assert_not_contains "T7b: no false copy failure" "$TX_OUT_T7B" "library copy failed"
+  assert_file_exists "T7b: libraries landed in the linked folder" "$T7B/lib-real/um-api.sh"
+else
+  fail_test "T7b: a directory link could be made" "neither ln -s nor a junction worked"
+fi
+
 # ─── T8: re-running installer is idempotent (no bashrc growth, no duplicate blocks) ─
 # Regression: in v0.4.0-alpha, marker-block.sh prepended a leading '\n' on every
 # run but awk didn't strip the preceding blank line from prior runs → unbounded

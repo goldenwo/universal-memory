@@ -96,7 +96,9 @@ if [ ! -d "$PLUGIN_LIB_SRC" ]; then
   fail "Cannot find library source: $PLUGIN_LIB_SRC (is this a full repo clone?)"
 fi
 cp -p "$PLUGIN_LIB_SRC/"*.sh "$LIB_DIR/"
-copied_count=$(find "$LIB_DIR" -maxdepth 1 -name '*.sh' -type f 2>/dev/null | wc -l)
+# The slash after the folder is load-bearing: find does not follow a link named
+# as its start folder without it, so a linked library folder counted 0.
+copied_count=$(find "$LIB_DIR/" -maxdepth 1 -name '*.sh' -type f 2>/dev/null | wc -l)
 if [ "$copied_count" -lt 3 ]; then
   echo "install-cli.sh: library copy failed — only $copied_count files in $LIB_DIR" >&2
   exit 1

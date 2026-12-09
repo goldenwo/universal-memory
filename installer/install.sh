@@ -296,10 +296,12 @@ run_remote_flow() {
 
   # Repoint caveat (spec §5): a local vault with raw captures pending — a
   # remote server cannot read this filesystem, so repointing strands them.
-  # Warn, never block.
+  # Warn, never block. The slash after the folder is load-bearing: find does
+  # not follow a link named as its start folder without it, so a linked vault
+  # looked empty.
   local vault
   vault="${UM_VAULT_DIR:-$HOME/.um/vault}"
-  if [[ -d "$vault" ]] && [[ -n "$(find "$vault" -path '*/captures/*' -type f -print -quit 2>/dev/null)" ]]; then
+  if [[ -d "$vault" ]] && [[ -n "$(find "$vault/" -path '*/captures/*' -type f -print -quit 2>/dev/null)" ]]; then
     echo "WARNING: local vault at $vault has un-checkpointed raw captures — repointing to a remote server strands them. Run one session-end / checkpoint against your LOCAL server first, then re-run this." >&2
   fi
 
