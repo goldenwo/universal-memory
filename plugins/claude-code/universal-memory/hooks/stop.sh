@@ -160,12 +160,14 @@ if [ -z "$PROJECT" ]; then um_log "skip=guard-failed"; exit 0; fi
 STATE_DIR="$HOME/.um/state"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 # One find for the directory, not one per file: a spawn is ~40 ms on Windows
-# and every host's sessions leave a cursor here (#438 review R7).
+# and every host's sessions leave a cursor here (#438 review R7). The slash
+# after the folder is load-bearing: find does not follow a link named as its
+# start folder without it, so a linked ~/.um/state was never swept.
 while IFS= read -r -d '' f; do
   sid_part="${f##*/stop-cursor-}"
   [[ "$sid_part" =~ ^[A-Za-z0-9._-]+$ ]] || continue
   rm -f "$f" 2>/dev/null || true
-done < <(find "$STATE_DIR" -maxdepth 1 -type f -name 'stop-cursor-*' -mtime +7 -print0 2>/dev/null)
+done < <(find "$STATE_DIR/" -maxdepth 1 -type f -name 'stop-cursor-*' -mtime +7 -print0 2>/dev/null)
 
 CURSOR_FILE="$STATE_DIR/stop-cursor-$SESSION_ID"
 CURSOR=""

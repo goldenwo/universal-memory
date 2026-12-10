@@ -85,6 +85,21 @@ dump_out3=$(_dump_on_fail nonexistent_label 2>&1 || true)
 assert_eq "T6: unset label produces no output" "$dump_out3" ""
 
 # ---------------------------------------------------------------------------
+# T7: make_dir_link makes a real link to a folder, not a copy of it
+# ---------------------------------------------------------------------------
+printf '\nT7: make_dir_link links, never copies\n'
+t7=$(mktemp -d)
+mkdir -p "$t7/real"
+echo inside > "$t7/real/file.txt"
+t7_rc=0
+make_dir_link "$t7/real" "$t7/link" || t7_rc=$?
+assert_eq "T7a: rc 0" "$t7_rc" "0"
+assert_eq "T7b: a file in the folder is read through the link" "$(cat "$t7/link/file.txt" 2>/dev/null)" "inside"
+{ echo added > "$t7/link/new.txt"; } 2>/dev/null || true
+assert_eq "T7c: a file written through the link lands in the folder" "$(cat "$t7/real/new.txt" 2>/dev/null)" "added"
+rm -rf "$t7"
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 printf '\n---\nResults: %d passed, %d failed\n' "$PASS" "$FAIL"

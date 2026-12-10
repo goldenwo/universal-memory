@@ -25,6 +25,8 @@ INSTALLER="$SCRIPT_DIR/install.sh"
 export LOCALAPPDATA=/nonexistent/um-test-localappdata
 REPO_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || dirname "$SCRIPT_DIR")"
 VERIFY_LIB="$REPO_ROOT/plugins/claude-code/universal-memory/hooks/lib/verify-endpoint.sh"
+# shellcheck source=installer/lib/test-harness.sh
+source "$SCRIPT_DIR/lib/test-harness.sh"
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS+1)); }
@@ -219,6 +221,21 @@ rm -rf "$T"
 T=$(mktemp -d)
 run_remote "$T" -- --remote http://pi:6337 --yes
 if ! echo "$RT_OUT" | grep -qi "strand"; then pass "RT5b: no repoint warning without orphans"; else fail "RT5b: spurious repoint warning (out: $RT_OUT)"; fi
+rm -rf "$T"
+
+# RT5c: the vault is itself a link to a folder (a symlink, or a junction on
+# Windows) ⇒ the warning still fires. find does not follow a link named as its
+# start folder unless the path ends in a slash, so a linked vault looked empty.
+T=$(mktemp -d)
+mkdir -p "$T/home/.um" "$T/vault-real/myproj/captures"
+echo "orphan raw capture" > "$T/vault-real/myproj/captures/2026-07-17-raw.md"
+if make_dir_link "$T/vault-real" "$T/home/.um/vault"; then
+  run_remote "$T" UM_AUTH_TOKEN=tok -- --remote http://pi:6337 --yes
+  if [ "$RT_RC" -eq 0 ]; then pass "RT5c: exit 0 (warning does not block)"; else fail "RT5c: exit $RT_RC (out: $RT_OUT)"; fi
+  if grep -qi "strand" <<<"$RT_OUT"; then pass "RT5c: repoint warning printed for a linked vault"; else fail "RT5c: no repoint warning for a linked vault (out: $RT_OUT)"; fi
+else
+  fail "RT5c: a directory link could not be made (neither ln -s nor a junction)"
+fi
 rm -rf "$T"
 
 # ─── RT6: pre-existing UM_SERVER_URL marker block ⇒ updated in place ─────────

@@ -139,12 +139,14 @@ COUNTER_FILE="$STATE_DIR/prompt-count-$SESSION_ID"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 
 # One find for the directory, not one per file: a spawn is ~40 ms on Windows
-# and every host's sessions leave a counter here (#438 review R7).
+# and every host's sessions leave a counter here (#438 review R7). The slash
+# after the folder is load-bearing: find does not follow a link named as its
+# start folder without it, so a linked ~/.um/state was never swept.
 while IFS= read -r -d '' f; do
   sid_part="${f##*/prompt-count-}"
   [[ "$sid_part" =~ ^[A-Za-z0-9._-]+$ ]] || continue
   rm -f "$f" 2>/dev/null || true
-done < <(find "$STATE_DIR" -maxdepth 1 -type f -name 'prompt-count-*' -mtime +7 -print0 2>/dev/null)
+done < <(find "$STATE_DIR/" -maxdepth 1 -type f -name 'prompt-count-*' -mtime +7 -print0 2>/dev/null)
 
 current_count=0
 if [ -f "$COUNTER_FILE" ]; then

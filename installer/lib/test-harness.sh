@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# installer/lib/test-harness.sh — shared dump-on-fail test helpers (#20, #21)
+# installer/lib/test-harness.sh — shared test helpers: dump-on-fail (#20, #21)
+# and a directory link
 #
-# Two helpers, designed to be sourced from any test script:
+# Designed to be sourced from any test script:
 #
 #   _tx_capture <label> <command...>
 #     Run <command...> capturing stdout+stderr and exit code into globals
@@ -13,6 +14,12 @@
 #     If TX_EXIT_<label> is non-zero, dump TX_OUT_<label> to stderr framed
 #     by markers. Use at the end of a test (or in a trap) so failing CI
 #     runs surface the captured output without per-script ad-hoc plumbing.
+#
+#   make_dir_link <target_dir> <link>
+#     Make <link> a link to a directory: a symlink, or on Windows, where Git
+#     Bash's `ln -s` copies instead, a junction (no privilege needed). rc 1
+#     where neither can be made. Git Bash's `rm -rf` removes a junction and
+#     leaves the folder it points to.
 #
 # Why a shared file:
 #   v0.5 had ~7 test scripts each shadowing TX_OUT/TX_EXIT in their own way,
@@ -41,4 +48,14 @@ _dump_on_fail() {
     echo "${!out_var}" >&2
     echo "=== END DUMP ===" >&2
   fi
+}
+
+# make_dir_link — a symlink to a directory, or a junction under Git Bash
+make_dir_link() {
+  local target="$1" link="$2"
+  if ln -s "$target" "$link" 2>/dev/null && [ -L "$link" ]; then return 0; fi
+  rm -rf "$link"
+  command -v cygpath >/dev/null 2>&1 || return 1
+  cmd //c mklink //J "$(cygpath -w "$link")" "$(cygpath -w "$target")" >/dev/null 2>&1 || return 1
+  [ -d "$link" ]
 }
