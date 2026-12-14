@@ -65,9 +65,9 @@ mkdir "$tmp/empty"
 # fail and it emits the friendly error.
 T1_OUT=$(env -i PATH="$tmp/empty" HOME="$tmp" "$REAL_BASH" "$INSTALLER" --dry-run 2>&1) && T1_EXIT=0 || T1_EXIT=$?
 if [ "$T1_EXIT" -ne 0 ]; then pass "T1: non-zero exit when tools missing"; else fail "T1: expected non-zero exit"; fi
-if echo "$T1_OUT" | grep -q "required tools not found"; then pass "T1: friendly error shown"; else fail "T1: no friendly error (got: $T1_OUT)"; fi
+if grep -q "required tools not found" <<<"$T1_OUT"; then pass "T1: friendly error shown"; else fail "T1: no friendly error (got: $T1_OUT)"; fi
 # A server install needs openssl (server/install.sh generates the token with it).
-if echo "$T1_OUT" | grep -q "required tools not found in PATH: .*openssl"; then pass "T1: openssl is a server prerequisite"; else fail "T1: openssl not named (got: $(echo "$T1_OUT" | head -1))"; fi
+if grep -q "required tools not found in PATH: .*openssl" <<<"$T1_OUT"; then pass "T1: openssl is a server prerequisite"; else fail "T1: openssl not named (got: $(echo "$T1_OUT" | head -1))"; fi
 rm -rf "$tmp"
 
 # ─── T2: prereqs present, --dry-run prints clone intent ───────────────────────
@@ -80,8 +80,8 @@ T2_OUT=$(UM_INSTALL_DIR="$tmp/clonedir" UM_DRY_RUN=1 \
   env PATH="$tmp/bin:/usr/bin:/bin" bash "$INSTALLER" --dry-run 2>&1) && T2_EXIT=0 || T2_EXIT=$?
 
 if [ "$T2_EXIT" -eq 0 ]; then pass "T2: dry-run exits 0"; else fail "T2: dry-run failed (exit $T2_EXIT)"; fi
-if echo "$T2_OUT" | grep -q "would: git clone"; then pass "T2: clone intent printed"; else fail "T2: no clone intent (got: $T2_OUT)"; fi
-if echo "$T2_OUT" | grep -qE "delegate: server/install\.sh|would: bash"; then pass "T2: server/install.sh dispatch intent printed"; else fail "T2: no dispatch intent"; fi
+if grep -q "would: git clone" <<<"$T2_OUT"; then pass "T2: clone intent printed"; else fail "T2: no clone intent (got: $T2_OUT)"; fi
+if grep -qE "delegate: server/install\.sh|would: bash" <<<"$T2_OUT"; then pass "T2: server/install.sh dispatch intent printed"; else fail "T2: no dispatch intent"; fi
 rm -rf "$tmp"
 
 # ─── T3: existing clone → pull intent ─────────────────────────────────────────
@@ -96,8 +96,8 @@ T3_OUT=$(UM_INSTALL_DIR="$tmp/clonedir" UM_DRY_RUN=1 \
 T3_EXIT=${T3_EXIT:-0}
 
 if [ "$T3_EXIT" -eq 0 ]; then pass "T3: exit 0 on existing clone"; else fail "T3: exit $T3_EXIT"; fi
-if echo "$T3_OUT" | grep -q "would: git -C.*pull"; then pass "T3: pull intent (not clone)"; else fail "T3: expected pull, got: $T3_OUT"; fi
-if ! echo "$T3_OUT" | grep -q "would: git clone"; then pass "T3: no clone intent on existing repo"; else fail "T3: clone intent leaked"; fi
+if grep -q "would: git -C.*pull" <<<"$T3_OUT"; then pass "T3: pull intent (not clone)"; else fail "T3: expected pull, got: $T3_OUT"; fi
+if ! grep -q "would: git clone" <<<"$T3_OUT"; then pass "T3: no clone intent on existing repo"; else fail "T3: clone intent leaked"; fi
 rm -rf "$tmp"
 
 # ─── T-FLAGS-1: --cli alone delegates to install-cli.sh ──────────────────────
@@ -108,7 +108,7 @@ make_stubs "$TF1/bin"
 TF1_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF1/repo" \
   env PATH="$TF1/bin:/usr/bin:/bin" bash "$INSTALLER" --cli 2>&1) && TF1_EXIT=0 || TF1_EXIT=$?
 if [ "$TF1_EXIT" -eq 0 ]; then pass "T-FLAGS-1: exit 0"; else fail "T-FLAGS-1: exit $TF1_EXIT (out: $TF1_OUT)"; fi
-if echo "$TF1_OUT" | grep -q "delegate: installer/install-cli.sh"; then pass "T-FLAGS-1: --cli → install-cli.sh"; else fail "T-FLAGS-1: expected delegation log (got: $TF1_OUT)"; fi
+if grep -q "delegate: installer/install-cli.sh" <<<"$TF1_OUT"; then pass "T-FLAGS-1: --cli → install-cli.sh"; else fail "T-FLAGS-1: expected delegation log (got: $TF1_OUT)"; fi
 rm -rf "$TF1"
 
 # ─── T-FLAGS-2: --server alone delegates to server/install.sh ────────────────
@@ -119,7 +119,7 @@ make_stubs "$TF2/bin"
 TF2_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF2/repo" \
   env PATH="$TF2/bin:/usr/bin:/bin" bash "$INSTALLER" --server 2>&1) && TF2_EXIT=0 || TF2_EXIT=$?
 if [ "$TF2_EXIT" -eq 0 ]; then pass "T-FLAGS-2: exit 0"; else fail "T-FLAGS-2: exit $TF2_EXIT (out: $TF2_OUT)"; fi
-if echo "$TF2_OUT" | grep -q "delegate: server/install.sh"; then pass "T-FLAGS-2: --server → server/install.sh"; else fail "T-FLAGS-2: expected delegation log (got: $TF2_OUT)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TF2_OUT"; then pass "T-FLAGS-2: --server → server/install.sh"; else fail "T-FLAGS-2: expected delegation log (got: $TF2_OUT)"; fi
 rm -rf "$TF2"
 
 # ─── T-FLAGS-3: no flags (non-TTY) = --all back-compat ───────────────────────
@@ -130,7 +130,7 @@ make_stubs "$TF3/bin"
 TF3_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF3/repo" \
   env PATH="$TF3/bin:/usr/bin:/bin" bash "$INSTALLER" 2>&1 </dev/null) && TF3_EXIT=0 || TF3_EXIT=$?
 if [ "$TF3_EXIT" -eq 0 ]; then pass "T-FLAGS-3: exit 0"; else fail "T-FLAGS-3: exit $TF3_EXIT (out: $TF3_OUT)"; fi
-if echo "$TF3_OUT" | grep -q "delegate: server/install.sh"; then pass "T-FLAGS-3: no-flags non-TTY → server/install.sh"; else fail "T-FLAGS-3: expected server delegation (got: $TF3_OUT)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TF3_OUT"; then pass "T-FLAGS-3: no-flags non-TTY → server/install.sh"; else fail "T-FLAGS-3: expected server delegation (got: $TF3_OUT)"; fi
 rm -rf "$TF3"
 
 # ─── T-FLAGS-4: --server + --cli runs both ───────────────────────────────────
@@ -141,8 +141,8 @@ make_stubs "$TF4/bin"
 TF4_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF4/repo" \
   env PATH="$TF4/bin:/usr/bin:/bin" bash "$INSTALLER" --server --cli 2>&1) && TF4_EXIT=0 || TF4_EXIT=$?
 if [ "$TF4_EXIT" -eq 0 ]; then pass "T-FLAGS-4: exit 0"; else fail "T-FLAGS-4: exit $TF4_EXIT (out: $TF4_OUT)"; fi
-if echo "$TF4_OUT" | grep -q "delegate: server/install.sh"; then pass "T-FLAGS-4: server delegated"; else fail "T-FLAGS-4: server not delegated (got: $TF4_OUT)"; fi
-if echo "$TF4_OUT" | grep -q "delegate: installer/install-cli.sh"; then pass "T-FLAGS-4: cli delegated"; else fail "T-FLAGS-4: cli not delegated (got: $TF4_OUT)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TF4_OUT"; then pass "T-FLAGS-4: server delegated"; else fail "T-FLAGS-4: server not delegated (got: $TF4_OUT)"; fi
+if grep -q "delegate: installer/install-cli.sh" <<<"$TF4_OUT"; then pass "T-FLAGS-4: cli delegated"; else fail "T-FLAGS-4: cli not delegated (got: $TF4_OUT)"; fi
 rm -rf "$TF4"
 
 # ─── T-FLAGS-5: --plugin-cc without --server delegates to install-plugin-cc.sh
@@ -153,7 +153,7 @@ make_stubs "$TF5/bin"
 TF5_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF5/repo" \
   env PATH="$TF5/bin:/usr/bin:/bin" bash "$INSTALLER" --plugin-cc 2>&1) && TF5_EXIT=0 || TF5_EXIT=$?
 if [ "$TF5_EXIT" -eq 0 ]; then pass "T-FLAGS-5: exit 0"; else fail "T-FLAGS-5: exit $TF5_EXIT (out: $TF5_OUT)"; fi
-if echo "$TF5_OUT" | grep -q "delegate: installer/install-plugin-cc.sh"; then pass "T-FLAGS-5: --plugin-cc → install-plugin-cc.sh"; else fail "T-FLAGS-5: expected delegation (got: $TF5_OUT)"; fi
+if grep -q "delegate: installer/install-plugin-cc.sh" <<<"$TF5_OUT"; then pass "T-FLAGS-5: --plugin-cc → install-plugin-cc.sh"; else fail "T-FLAGS-5: expected delegation (got: $TF5_OUT)"; fi
 rm -rf "$TF5"
 
 # ─── T-FLAGS-6: --plugin-codex when ~/.codex absent → soft-skip ──────────────
@@ -165,7 +165,7 @@ make_stubs "$TF6/bin"
 TF6_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF6/repo" \
   env PATH="$TF6/bin:/usr/bin:/bin" HOME="$TF6/fakehome" bash "$INSTALLER" --plugin-codex 2>&1) && TF6_EXIT=0 || TF6_EXIT=$?
 if [ "$TF6_EXIT" -eq 0 ]; then pass "T-FLAGS-6: exit 0 (soft-skip)"; else fail "T-FLAGS-6: exit $TF6_EXIT (out: $TF6_OUT)"; fi
-if echo "$TF6_OUT" | grep -q "soft-skipping Codex plugin"; then pass "T-FLAGS-6: soft-skip message printed"; else fail "T-FLAGS-6: expected soft-skip message (got: $TF6_OUT)"; fi
+if grep -q "soft-skipping Codex plugin" <<<"$TF6_OUT"; then pass "T-FLAGS-6: soft-skip message printed"; else fail "T-FLAGS-6: expected soft-skip message (got: $TF6_OUT)"; fi
 rm -rf "$TF6"
 
 # ─── T-CODEX-1..3: Codex is detected by its CLI, not only by ~/.codex ────────
@@ -180,8 +180,8 @@ printf '#!/bin/sh\nexit 0\n' > "$TC1/bin/codex"; chmod +x "$TC1/bin/codex"
 _tx_capture TC1 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TC1/repo" \
   PATH="$TC1/bin:/usr/bin:/bin" HOME="$TC1/fakehome" bash "$INSTALLER" --plugin-codex
 if [ "$TX_EXIT_TC1" -eq 0 ]; then pass "T-CODEX-1: exit 0"; else fail "T-CODEX-1: exit $TX_EXIT_TC1 (out: $TX_OUT_TC1)"; fi
-if echo "$TX_OUT_TC1" | grep -q "delegate: installer/install-plugin-codex.sh"; then pass "T-CODEX-1: install-plugin-codex.sh delegated"; else fail "T-CODEX-1: not delegated (got: $TX_OUT_TC1)"; fi
-if ! echo "$TX_OUT_TC1" | grep -q "soft-skipping Codex plugin"; then pass "T-CODEX-1: no soft-skip"; else fail "T-CODEX-1: soft-skipped with a codex CLI on PATH"; fi
+if grep -q "delegate: installer/install-plugin-codex.sh" <<<"$TX_OUT_TC1"; then pass "T-CODEX-1: install-plugin-codex.sh delegated"; else fail "T-CODEX-1: not delegated (got: $TX_OUT_TC1)"; fi
+if ! grep -q "soft-skipping Codex plugin" <<<"$TX_OUT_TC1"; then pass "T-CODEX-1: no soft-skip"; else fail "T-CODEX-1: soft-skipped with a codex CLI on PATH"; fi
 rm -rf "$TC1"
 
 echo ""
@@ -192,7 +192,7 @@ printf '#!/bin/sh\nexit 0\n' > "$TC2/bin/codex"; chmod +x "$TC2/bin/codex"
 _tx_capture TC2 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TC2/repo" \
   PATH="$TC2/bin:/usr/bin:/bin" HOME="$TC2/fakehome" bash "$INSTALLER" --all
 if [ "$TX_EXIT_TC2" -eq 0 ]; then pass "T-CODEX-2: exit 0"; else fail "T-CODEX-2: exit $TX_EXIT_TC2 (out: $TX_OUT_TC2)"; fi
-if echo "$TX_OUT_TC2" | grep -q "delegate: installer/install-plugin-codex.sh"; then pass "T-CODEX-2: plugin-codex in --all when the codex CLI exists"; else fail "T-CODEX-2: plugin-codex not delegated (got: $TX_OUT_TC2)"; fi
+if grep -q "delegate: installer/install-plugin-codex.sh" <<<"$TX_OUT_TC2"; then pass "T-CODEX-2: plugin-codex in --all when the codex CLI exists"; else fail "T-CODEX-2: plugin-codex not delegated (got: $TX_OUT_TC2)"; fi
 rm -rf "$TC2"
 
 echo ""
@@ -202,7 +202,7 @@ make_stubs "$TC3/bin"
 printf '#!/bin/sh\nexit 0\n' > "$TC3/bin/codex"; chmod +x "$TC3/bin/codex"
 _tx_capture TC3 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TC3/repo" \
   PATH="$TC3/bin:/usr/bin:/bin" HOME="$TC3/fakehome" bash "$INSTALLER" --interactive
-if echo "$TX_OUT_TC3" | grep -q "✓ Codex (codex CLI)"; then pass "T-CODEX-3: wizard reports Codex detected"; else fail "T-CODEX-3: wizard did not detect Codex (got: $TX_OUT_TC3)"; fi
+if grep -q "✓ Codex (codex CLI)" <<<"$TX_OUT_TC3"; then pass "T-CODEX-3: wizard reports Codex detected"; else fail "T-CODEX-3: wizard did not detect Codex (got: $TX_OUT_TC3)"; fi
 rm -rf "$TC3"
 
 # ─── T-CODEX-4: a plugin-only install does not need Docker ───────────────────
@@ -220,7 +220,7 @@ else
     _tx_capture TC4 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TC4/repo" \
       PATH="$TC4/bin:/usr/bin:/bin" HOME="$TC4/fakehome" bash "$INSTALLER" "$_flag"
     if [ "$TX_EXIT_TC4" -eq 0 ]; then pass "T-CODEX-4: $_flag exits 0 without docker"; else fail "T-CODEX-4: $_flag exit $TX_EXIT_TC4 (out: $TX_OUT_TC4)"; fi
-    if ! echo "$TX_OUT_TC4" | grep -q "required tools not found"; then pass "T-CODEX-4: $_flag does not ask for docker"; else fail "T-CODEX-4: $_flag refused (got: $TX_OUT_TC4)"; fi
+    if ! grep -q "required tools not found" <<<"$TX_OUT_TC4"; then pass "T-CODEX-4: $_flag does not ask for docker"; else fail "T-CODEX-4: $_flag refused (got: $TX_OUT_TC4)"; fi
   done
 fi
 rm -rf "$TC4"
@@ -244,7 +244,7 @@ _tx_capture TA1 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA1/repo" \
   bash "$INSTALLER" --plugin-antigravity
 if [ "$TX_EXIT_TA1" -eq 0 ]; then pass "T-AGY-1: exit 0"; else fail "T-AGY-1: exit $TX_EXIT_TA1 (out: $TX_OUT_TA1)"; fi
 if [ "$(delegates_of "$TX_OUT_TA1")" = "delegate: installer/install-plugin-antigravity.sh " ]; then pass "T-AGY-1: the only delegate is install-plugin-antigravity.sh (no server, no CLI, no other plugin)"; else fail "T-AGY-1: delegates were: $(delegates_of "$TX_OUT_TA1")"; fi
-if ! echo "$TX_OUT_TA1" | grep -q "Detected environment"; then pass "T-AGY-1: the wizard did not open"; else fail "T-AGY-1: the wizard opened"; fi
+if ! grep -q "Detected environment" <<<"$TX_OUT_TA1"; then pass "T-AGY-1: the wizard did not open"; else fail "T-AGY-1: the wizard opened"; fi
 rm -rf "$TA1"
 
 echo ""
@@ -255,7 +255,7 @@ mkdir -p "$TA2/fakehome/.gemini/antigravity-cli"
 _tx_capture TA2 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA2/repo" \
   PATH="$TA2/bin:/usr/bin:/bin" HOME="$TA2/fakehome" LOCALAPPDATA="$TA2/localappdata" \
   bash "$INSTALLER" --plugin-antigravity
-if echo "$TX_OUT_TA2" | grep -q "delegate: installer/install-plugin-antigravity.sh"; then pass "T-AGY-2: delegated"; else fail "T-AGY-2: not delegated (got: $TX_OUT_TA2)"; fi
+if grep -q "delegate: installer/install-plugin-antigravity.sh" <<<"$TX_OUT_TA2"; then pass "T-AGY-2: delegated"; else fail "T-AGY-2: not delegated (got: $TX_OUT_TA2)"; fi
 rm -rf "$TA2"
 
 echo ""
@@ -267,7 +267,7 @@ _tx_capture TA3 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA3/repo" \
   PATH="$TA3/bin:/usr/bin:/bin" HOME="$TA3/fakehome" LOCALAPPDATA="$TA3/localappdata" \
   bash "$INSTALLER" --plugin-antigravity
 if [ "$TX_EXIT_TA3" -eq 0 ]; then pass "T-AGY-3: exit 0 (soft-skip)"; else fail "T-AGY-3: exit $TX_EXIT_TA3 (out: $TX_OUT_TA3)"; fi
-if echo "$TX_OUT_TA3" | grep -q "soft-skipping Antigravity plugin"; then pass "T-AGY-3: soft-skip message printed"; else fail "T-AGY-3: expected soft-skip message (got: $TX_OUT_TA3)"; fi
+if grep -q "soft-skipping Antigravity plugin" <<<"$TX_OUT_TA3"; then pass "T-AGY-3: soft-skip message printed"; else fail "T-AGY-3: expected soft-skip message (got: $TX_OUT_TA3)"; fi
 if [ -z "$(delegates_of "$TX_OUT_TA3")" ]; then pass "T-AGY-3: nothing delegated"; else fail "T-AGY-3: delegates were: $(delegates_of "$TX_OUT_TA3")"; fi
 rm -rf "$TA3"
 
@@ -278,19 +278,19 @@ make_stubs "$TA4/bin"
 _tx_capture TA4N env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA4/repo" \
   PATH="$TA4/bin:/usr/bin:/bin" HOME="$TA4/fakehome" LOCALAPPDATA="$TA4/localappdata" \
   bash "$INSTALLER" --all
-if ! echo "$TX_OUT_TA4N" | grep -q "install-plugin-antigravity.sh"; then pass "T-AGY-4: --all without Antigravity does not delegate it"; else fail "T-AGY-4: delegated without Antigravity (got: $TX_OUT_TA4N)"; fi
-if ! echo "$TX_OUT_TA4N" | grep -q "soft-skipping Antigravity"; then pass "T-AGY-4: --all without Antigravity says nothing about it"; else fail "T-AGY-4: soft-skip noise on --all"; fi
+if ! grep -q "install-plugin-antigravity.sh" <<<"$TX_OUT_TA4N"; then pass "T-AGY-4: --all without Antigravity does not delegate it"; else fail "T-AGY-4: delegated without Antigravity (got: $TX_OUT_TA4N)"; fi
+if ! grep -q "soft-skipping Antigravity" <<<"$TX_OUT_TA4N"; then pass "T-AGY-4: --all without Antigravity says nothing about it"; else fail "T-AGY-4: soft-skip noise on --all"; fi
 printf '#!/bin/sh\nexit 0\n' > "$TA4/bin/agy"; chmod +x "$TA4/bin/agy"
 _tx_capture TA4Y env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA4/repo" \
   PATH="$TA4/bin:/usr/bin:/bin" HOME="$TA4/fakehome" LOCALAPPDATA="$TA4/localappdata" \
   bash "$INSTALLER" --all
-if echo "$TX_OUT_TA4Y" | grep -q "delegate: installer/install-plugin-antigravity.sh"; then pass "T-AGY-4: --all with an agy CLI delegates it"; else fail "T-AGY-4: not delegated (got: $TX_OUT_TA4Y)"; fi
-if echo "$TX_OUT_TA4Y" | grep -q "delegate: server/install.sh"; then pass "T-AGY-4: --all still installs the server"; else fail "T-AGY-4: server missing from --all"; fi
+if grep -q "delegate: installer/install-plugin-antigravity.sh" <<<"$TX_OUT_TA4Y"; then pass "T-AGY-4: --all with an agy CLI delegates it"; else fail "T-AGY-4: not delegated (got: $TX_OUT_TA4Y)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TX_OUT_TA4Y"; then pass "T-AGY-4: --all still installs the server"; else fail "T-AGY-4: server missing from --all"; fi
 # No flags and no terminal is the same full install.
 _tx_capture TA4D env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA4/repo" \
   PATH="$TA4/bin:/usr/bin:/bin" HOME="$TA4/fakehome" LOCALAPPDATA="$TA4/localappdata" \
   bash "$INSTALLER" </dev/null
-if echo "$TX_OUT_TA4D" | grep -q "delegate: installer/install-plugin-antigravity.sh"; then pass "T-AGY-4: a default run with an agy CLI delegates it"; else fail "T-AGY-4: default run did not delegate (got: $TX_OUT_TA4D)"; fi
+if grep -q "delegate: installer/install-plugin-antigravity.sh" <<<"$TX_OUT_TA4D"; then pass "T-AGY-4: a default run with an agy CLI delegates it"; else fail "T-AGY-4: default run did not delegate (got: $TX_OUT_TA4D)"; fi
 rm -rf "$TA4"
 
 echo ""
@@ -301,7 +301,7 @@ printf '#!/bin/sh\nexit 0\n' > "$TA5/bin/agy"; chmod +x "$TA5/bin/agy"
 _tx_capture TA5 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA5/repo" \
   PATH="$TA5/bin:/usr/bin:/bin" HOME="$TA5/fakehome" LOCALAPPDATA="$TA5/localappdata" \
   bash "$INSTALLER" --interactive
-if echo "$TX_OUT_TA5" | grep -q "✓ Antigravity (agy CLI)"; then pass "T-AGY-5: wizard reports Antigravity detected"; else fail "T-AGY-5: wizard did not detect Antigravity (got: $TX_OUT_TA5)"; fi
+if grep -q "✓ Antigravity (agy CLI)" <<<"$TX_OUT_TA5"; then pass "T-AGY-5: wizard reports Antigravity detected"; else fail "T-AGY-5: wizard did not detect Antigravity (got: $TX_OUT_TA5)"; fi
 rm -rf "$TA5"
 
 echo ""
@@ -317,17 +317,17 @@ printf '#!/bin/sh\nexit 0\n' > "$TA6/localappdata/agy/bin/agy.exe"; chmod +x "$T
 _tx_capture TA6 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA6/repo" \
   PATH="$TA6/bin:/usr/bin:/bin" HOME="$TA6/fakehome" LOCALAPPDATA="$TA6/localappdata" \
   bash "$INSTALLER" --plugin-antigravity
-if echo "$TX_OUT_TA6" | grep -q "delegate: installer/install-plugin-antigravity.sh"; then pass "T-AGY-6: --plugin-antigravity delegates"; else fail "T-AGY-6: not delegated (got: $TX_OUT_TA6)"; fi
-if ! echo "$TX_OUT_TA6" | grep -q "soft-skipping Antigravity"; then pass "T-AGY-6: no soft-skip"; else fail "T-AGY-6: soft-skipped with agy.exe under LOCALAPPDATA"; fi
+if grep -q "delegate: installer/install-plugin-antigravity.sh" <<<"$TX_OUT_TA6"; then pass "T-AGY-6: --plugin-antigravity delegates"; else fail "T-AGY-6: not delegated (got: $TX_OUT_TA6)"; fi
+if ! grep -q "soft-skipping Antigravity" <<<"$TX_OUT_TA6"; then pass "T-AGY-6: no soft-skip"; else fail "T-AGY-6: soft-skipped with agy.exe under LOCALAPPDATA"; fi
 _tx_capture TA6A env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA6/repo" \
   PATH="$TA6/bin:/usr/bin:/bin" HOME="$TA6/fakehome" LOCALAPPDATA="$TA6/localappdata" \
   bash "$INSTALLER" --all
-if echo "$TX_OUT_TA6A" | grep -q "delegate: installer/install-plugin-antigravity.sh"; then pass "T-AGY-6: --all delegates it"; else fail "T-AGY-6: --all did not delegate (got: $TX_OUT_TA6A)"; fi
+if grep -q "delegate: installer/install-plugin-antigravity.sh" <<<"$TX_OUT_TA6A"; then pass "T-AGY-6: --all delegates it"; else fail "T-AGY-6: --all did not delegate (got: $TX_OUT_TA6A)"; fi
 _tx_capture TA6W env UM_DRY_RUN=1 UM_INSTALL_DIR="$TA6/repo" \
   PATH="$TA6/bin:/usr/bin:/bin" HOME="$TA6/fakehome" LOCALAPPDATA="$TA6/localappdata" \
   bash "$INSTALLER" --interactive
-if echo "$TX_OUT_TA6W" | grep -q "✓ Antigravity (agy.exe under"; then pass "T-AGY-6: the wizard reports Antigravity detected"; else fail "T-AGY-6: wizard did not detect it (got: $TX_OUT_TA6W)"; fi
-if ! echo "$TX_OUT_TA6W" | grep -q "Antigravity not found"; then pass "T-AGY-6: the wizard does not say it will skip"; else fail "T-AGY-6: wizard says not found"; fi
+if grep -q "✓ Antigravity (agy.exe under" <<<"$TX_OUT_TA6W"; then pass "T-AGY-6: the wizard reports Antigravity detected"; else fail "T-AGY-6: wizard did not detect it (got: $TX_OUT_TA6W)"; fi
+if ! grep -q "Antigravity not found" <<<"$TX_OUT_TA6W"; then pass "T-AGY-6: the wizard does not say it will skip"; else fail "T-AGY-6: wizard says not found"; fi
 rm -rf "$TA6"
 
 # ─── T-COP-1..5: the GitHub Copilot plugin flag (#410) ───────────────────────
@@ -345,7 +345,7 @@ _tx_capture TP1 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP1/repo" \
   bash "$INSTALLER" --plugin-copilot
 if [ "$TX_EXIT_TP1" -eq 0 ]; then pass "T-COP-1: exit 0"; else fail "T-COP-1: exit $TX_EXIT_TP1 (out: $TX_OUT_TP1)"; fi
 if [ "$(delegates_of "$TX_OUT_TP1")" = "delegate: installer/install-plugin-copilot.sh " ]; then pass "T-COP-1: the only delegate is install-plugin-copilot.sh (no server, no CLI, no other plugin)"; else fail "T-COP-1: delegates were: $(delegates_of "$TX_OUT_TP1")"; fi
-if ! echo "$TX_OUT_TP1" | grep -q "Detected environment"; then pass "T-COP-1: the wizard did not open"; else fail "T-COP-1: the wizard opened"; fi
+if ! grep -q "Detected environment" <<<"$TX_OUT_TP1"; then pass "T-COP-1: the wizard did not open"; else fail "T-COP-1: the wizard opened"; fi
 rm -rf "$TP1"
 
 echo ""
@@ -356,12 +356,12 @@ mkdir -p "$TP2/fakehome/.copilot"
 _tx_capture TP2 env -u COPILOT_HOME UM_DRY_RUN=1 UM_INSTALL_DIR="$TP2/repo" \
   PATH="$TP2/bin:/usr/bin:/bin" HOME="$TP2/fakehome" LOCALAPPDATA="$TP2/localappdata" \
   bash "$INSTALLER" --plugin-copilot
-if echo "$TX_OUT_TP2" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "T-COP-2: ~/.copilot counts"; else fail "T-COP-2: not delegated (got: $TX_OUT_TP2)"; fi
+if grep -q "delegate: installer/install-plugin-copilot.sh" <<<"$TX_OUT_TP2"; then pass "T-COP-2: ~/.copilot counts"; else fail "T-COP-2: not delegated (got: $TX_OUT_TP2)"; fi
 mkdir -p "$TP2/elsewhere"
 _tx_capture TP2C env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP2/repo" COPILOT_HOME="$TP2/elsewhere" \
   PATH="$TP2/bin:/usr/bin:/bin" HOME="$TP2/emptyhome" LOCALAPPDATA="$TP2/localappdata" \
   bash "$INSTALLER" --plugin-copilot
-if echo "$TX_OUT_TP2C" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "T-COP-2: a COPILOT_HOME that exists counts"; else fail "T-COP-2: COPILOT_HOME not honoured (got: $TX_OUT_TP2C)"; fi
+if grep -q "delegate: installer/install-plugin-copilot.sh" <<<"$TX_OUT_TP2C"; then pass "T-COP-2: a COPILOT_HOME that exists counts"; else fail "T-COP-2: COPILOT_HOME not honoured (got: $TX_OUT_TP2C)"; fi
 rm -rf "$TP2"
 
 echo ""
@@ -372,7 +372,7 @@ _tx_capture TP3 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP3/repo" \
   PATH="$TP3/bin:/usr/bin:/bin" HOME="$TP3/fakehome" LOCALAPPDATA="$TP3/localappdata" \
   bash "$INSTALLER" --plugin-copilot
 if [ "$TX_EXIT_TP3" -eq 0 ]; then pass "T-COP-3: exit 0 (soft-skip)"; else fail "T-COP-3: exit $TX_EXIT_TP3 (out: $TX_OUT_TP3)"; fi
-if echo "$TX_OUT_TP3" | grep -q "soft-skipping GitHub Copilot plugin"; then pass "T-COP-3: soft-skip message printed"; else fail "T-COP-3: expected soft-skip message (got: $TX_OUT_TP3)"; fi
+if grep -q "soft-skipping GitHub Copilot plugin" <<<"$TX_OUT_TP3"; then pass "T-COP-3: soft-skip message printed"; else fail "T-COP-3: expected soft-skip message (got: $TX_OUT_TP3)"; fi
 if [ -z "$(delegates_of "$TX_OUT_TP3")" ]; then pass "T-COP-3: nothing delegated"; else fail "T-COP-3: delegates were: $(delegates_of "$TX_OUT_TP3")"; fi
 rm -rf "$TP3"
 
@@ -383,18 +383,18 @@ make_stubs "$TP4/bin"
 _tx_capture TP4N env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP4/repo" \
   PATH="$TP4/bin:/usr/bin:/bin" HOME="$TP4/fakehome" LOCALAPPDATA="$TP4/localappdata" \
   bash "$INSTALLER" --all
-if ! echo "$TX_OUT_TP4N" | grep -q "install-plugin-copilot.sh"; then pass "T-COP-4: --all without Copilot does not delegate it"; else fail "T-COP-4: delegated without Copilot (got: $TX_OUT_TP4N)"; fi
-if ! echo "$TX_OUT_TP4N" | grep -q "soft-skipping GitHub Copilot"; then pass "T-COP-4: --all without Copilot says nothing about it"; else fail "T-COP-4: soft-skip noise on --all"; fi
+if ! grep -q "install-plugin-copilot.sh" <<<"$TX_OUT_TP4N"; then pass "T-COP-4: --all without Copilot does not delegate it"; else fail "T-COP-4: delegated without Copilot (got: $TX_OUT_TP4N)"; fi
+if ! grep -q "soft-skipping GitHub Copilot" <<<"$TX_OUT_TP4N"; then pass "T-COP-4: --all without Copilot says nothing about it"; else fail "T-COP-4: soft-skip noise on --all"; fi
 printf '#!/bin/sh\nexit 0\n' > "$TP4/bin/copilot"; chmod +x "$TP4/bin/copilot"
 _tx_capture TP4Y env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP4/repo" \
   PATH="$TP4/bin:/usr/bin:/bin" HOME="$TP4/fakehome" LOCALAPPDATA="$TP4/localappdata" \
   bash "$INSTALLER" --all
-if echo "$TX_OUT_TP4Y" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "T-COP-4: --all with a copilot CLI delegates it"; else fail "T-COP-4: not delegated (got: $TX_OUT_TP4Y)"; fi
-if echo "$TX_OUT_TP4Y" | grep -q "delegate: server/install.sh"; then pass "T-COP-4: --all still installs the server"; else fail "T-COP-4: server missing from --all"; fi
+if grep -q "delegate: installer/install-plugin-copilot.sh" <<<"$TX_OUT_TP4Y"; then pass "T-COP-4: --all with a copilot CLI delegates it"; else fail "T-COP-4: not delegated (got: $TX_OUT_TP4Y)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TX_OUT_TP4Y"; then pass "T-COP-4: --all still installs the server"; else fail "T-COP-4: server missing from --all"; fi
 _tx_capture TP4D env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP4/repo" \
   PATH="$TP4/bin:/usr/bin:/bin" HOME="$TP4/fakehome" LOCALAPPDATA="$TP4/localappdata" \
   bash "$INSTALLER" </dev/null
-if echo "$TX_OUT_TP4D" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "T-COP-4: a default run with a copilot CLI delegates it"; else fail "T-COP-4: default run did not delegate (got: $TX_OUT_TP4D)"; fi
+if grep -q "delegate: installer/install-plugin-copilot.sh" <<<"$TX_OUT_TP4D"; then pass "T-COP-4: a default run with a copilot CLI delegates it"; else fail "T-COP-4: default run did not delegate (got: $TX_OUT_TP4D)"; fi
 rm -rf "$TP4"
 
 echo ""
@@ -405,17 +405,17 @@ printf '#!/bin/sh\nexit 0\n' > "$TP5/bin/copilot"; chmod +x "$TP5/bin/copilot"
 _tx_capture TP5 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP5/repo" \
   PATH="$TP5/bin:/usr/bin:/bin" HOME="$TP5/fakehome" LOCALAPPDATA="$TP5/localappdata" \
   bash "$INSTALLER" --interactive
-if echo "$TX_OUT_TP5" | grep -q "✓ GitHub Copilot (copilot CLI)"; then pass "T-COP-5: wizard reports Copilot by its CLI"; else fail "T-COP-5: wizard did not detect Copilot (got: $TX_OUT_TP5)"; fi
+if grep -q "✓ GitHub Copilot (copilot CLI)" <<<"$TX_OUT_TP5"; then pass "T-COP-5: wizard reports Copilot by its CLI"; else fail "T-COP-5: wizard did not detect Copilot (got: $TX_OUT_TP5)"; fi
 rm -f "$TP5/bin/copilot"; mkdir -p "$TP5/fakehome/.copilot"
 _tx_capture TP5H env -u COPILOT_HOME UM_DRY_RUN=1 UM_INSTALL_DIR="$TP5/repo" \
   PATH="$TP5/bin:/usr/bin:/bin" HOME="$TP5/fakehome" LOCALAPPDATA="$TP5/localappdata" \
   bash "$INSTALLER" --interactive
-if echo "$TX_OUT_TP5H" | grep -q "✓ ~/.copilot (GitHub Copilot; its CLI is not on PATH"; then pass "T-COP-5: wizard reports Copilot by its home"; else fail "T-COP-5: wizard did not detect the home (got: $TX_OUT_TP5H)"; fi
+if grep -q "✓ ~/.copilot (GitHub Copilot; its CLI is not on PATH" <<<"$TX_OUT_TP5H"; then pass "T-COP-5: wizard reports Copilot by its home"; else fail "T-COP-5: wizard did not detect the home (got: $TX_OUT_TP5H)"; fi
 rm -rf "$TP5/fakehome/.copilot"
 _tx_capture TP5N env UM_DRY_RUN=1 UM_INSTALL_DIR="$TP5/repo" \
   PATH="$TP5/bin:/usr/bin:/bin" HOME="$TP5/fakehome" LOCALAPPDATA="$TP5/localappdata" \
   bash "$INSTALLER" --interactive
-if echo "$TX_OUT_TP5N" | grep -q "✗ GitHub Copilot not found — will skip"; then pass "T-COP-5: wizard says it will skip an absent Copilot"; else fail "T-COP-5: no skip line (got: $TX_OUT_TP5N)"; fi
+if grep -q "✗ GitHub Copilot not found — will skip" <<<"$TX_OUT_TP5N"; then pass "T-COP-5: wizard says it will skip an absent Copilot"; else fail "T-COP-5: no skip line (got: $TX_OUT_TP5N)"; fi
 rm -rf "$TP5"
 
 # ─── T-FLAGS-7: --plugin-cc + --cli → two delegations ───────────────────────
@@ -426,8 +426,8 @@ make_stubs "$TF7/bin"
 TF7_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF7/repo" \
   env PATH="$TF7/bin:/usr/bin:/bin" bash "$INSTALLER" --plugin-cc --cli 2>&1) && TF7_EXIT=0 || TF7_EXIT=$?
 if [ "$TF7_EXIT" -eq 0 ]; then pass "T-FLAGS-7: exit 0"; else fail "T-FLAGS-7: exit $TF7_EXIT (out: $TF7_OUT)"; fi
-if echo "$TF7_OUT" | grep -q "delegate: installer/install-plugin-cc.sh"; then pass "T-FLAGS-7: plugin-cc delegated"; else fail "T-FLAGS-7: plugin-cc not delegated (got: $TF7_OUT)"; fi
-if echo "$TF7_OUT" | grep -q "delegate: installer/install-cli.sh"; then pass "T-FLAGS-7: cli delegated"; else fail "T-FLAGS-7: cli not delegated (got: $TF7_OUT)"; fi
+if grep -q "delegate: installer/install-plugin-cc.sh" <<<"$TF7_OUT"; then pass "T-FLAGS-7: plugin-cc delegated"; else fail "T-FLAGS-7: plugin-cc not delegated (got: $TF7_OUT)"; fi
+if grep -q "delegate: installer/install-cli.sh" <<<"$TF7_OUT"; then pass "T-FLAGS-7: cli delegated"; else fail "T-FLAGS-7: cli not delegated (got: $TF7_OUT)"; fi
 rm -rf "$TF7"
 
 # ─── T-FLAGS-8: --dry-run prints "delegate:" not "running:" ──────────────────
@@ -437,8 +437,8 @@ TF8=$(mktemp -d)
 make_stubs "$TF8/bin"
 _tx_capture TF8 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TF8/repo" \
   PATH="$TF8/bin:/usr/bin:/bin" bash "$INSTALLER" --server --cli
-if echo "$TX_OUT_TF8" | grep -q "delegate:"; then pass "T-FLAGS-8: 'delegate:' present in dry-run"; else fail "T-FLAGS-8: 'delegate:' not found (got: $TX_OUT_TF8)"; fi
-if ! echo "$TX_OUT_TF8" | grep -q "running:"; then pass "T-FLAGS-8: 'running:' absent in dry-run"; else fail "T-FLAGS-8: 'running:' leaked in dry-run"; fi
+if grep -q "delegate:" <<<"$TX_OUT_TF8"; then pass "T-FLAGS-8: 'delegate:' present in dry-run"; else fail "T-FLAGS-8: 'delegate:' not found (got: $TX_OUT_TF8)"; fi
+if ! grep -q "running:" <<<"$TX_OUT_TF8"; then pass "T-FLAGS-8: 'running:' absent in dry-run"; else fail "T-FLAGS-8: 'running:' leaked in dry-run"; fi
 rm -rf "$TF8"
 
 # ─── T-FLAGS-9: --all triggers server + cli (+ plugins if dirs exist) ────────
@@ -450,8 +450,8 @@ make_stubs "$TF9/bin"
 TF9_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF9/repo" \
   env PATH="$TF9/bin:/usr/bin:/bin" HOME="$TF9/fakehome" bash "$INSTALLER" --all 2>&1) && TF9_EXIT=0 || TF9_EXIT=$?
 if [ "$TF9_EXIT" -eq 0 ]; then pass "T-FLAGS-9: exit 0"; else fail "T-FLAGS-9: exit $TF9_EXIT (out: $TF9_OUT)"; fi
-if echo "$TF9_OUT" | grep -q "delegate: server/install.sh"; then pass "T-FLAGS-9: server in --all"; else fail "T-FLAGS-9: server not in --all (got: $TF9_OUT)"; fi
-if echo "$TF9_OUT" | grep -q "delegate: installer/install-cli.sh"; then pass "T-FLAGS-9: cli in --all"; else fail "T-FLAGS-9: cli not in --all (got: $TF9_OUT)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TF9_OUT"; then pass "T-FLAGS-9: server in --all"; else fail "T-FLAGS-9: server not in --all (got: $TF9_OUT)"; fi
+if grep -q "delegate: installer/install-cli.sh" <<<"$TF9_OUT"; then pass "T-FLAGS-9: cli in --all"; else fail "T-FLAGS-9: cli not in --all (got: $TF9_OUT)"; fi
 rm -rf "$TF9"
 
 # ─── T-FLAGS-10: --all with a claude CLI → plugin-cc also delegated ──────────
@@ -463,7 +463,7 @@ printf '#!/bin/sh\nexit 0\n' > "$TF10/bin/claude"; chmod +x "$TF10/bin/claude"
 TF10_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF10/repo" \
   env PATH="$TF10/bin:/usr/bin:/bin" HOME="$TF10/fakehome" bash "$INSTALLER" --all 2>&1) && TF10_EXIT=0 || TF10_EXIT=$?
 if [ "$TF10_EXIT" -eq 0 ]; then pass "T-FLAGS-10: exit 0"; else fail "T-FLAGS-10: exit $TF10_EXIT (out: $TF10_OUT)"; fi
-if echo "$TF10_OUT" | grep -q "delegate: installer/install-plugin-cc.sh"; then pass "T-FLAGS-10: plugin-cc in --all when the claude CLI exists"; else fail "T-FLAGS-10: plugin-cc not delegated (got: $TF10_OUT)"; fi
+if grep -q "delegate: installer/install-plugin-cc.sh" <<<"$TF10_OUT"; then pass "T-FLAGS-10: plugin-cc in --all when the claude CLI exists"; else fail "T-FLAGS-10: plugin-cc not delegated (got: $TF10_OUT)"; fi
 rm -rf "$TF10"
 
 # ─── T-FLAGS-11: --yes propagates to passthrough args ────────────────────────
@@ -476,7 +476,7 @@ make_stubs "$TF11/bin"
 TF11_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF11/repo" \
   env PATH="$TF11/bin:/usr/bin:/bin" OPENAI_API_KEY=sk-fake-test-key bash "$INSTALLER" --server --yes 2>&1) && TF11_EXIT=0 || TF11_EXIT=$?
 if [ "$TF11_EXIT" -eq 0 ]; then pass "T-FLAGS-11: exit 0"; else fail "T-FLAGS-11: exit $TF11_EXIT (out: $TF11_OUT)"; fi
-if echo "$TF11_OUT" | grep -q "delegate: server/install.sh.*--yes"; then pass "T-FLAGS-11: --yes in delegation args"; else fail "T-FLAGS-11: --yes not propagated (got: $TF11_OUT)"; fi
+if grep -q "delegate: server/install.sh.*--yes" <<<"$TF11_OUT"; then pass "T-FLAGS-11: --yes in delegation args"; else fail "T-FLAGS-11: --yes not propagated (got: $TF11_OUT)"; fi
 rm -rf "$TF11"
 
 # ─── T-FLAGS-12: --server-url propagates to delegation ───────────────────────
@@ -487,7 +487,7 @@ make_stubs "$TF12/bin"
 TF12_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF12/repo" \
   env PATH="$TF12/bin:/usr/bin:/bin" bash "$INSTALLER" --cli --server-url http://pi:6335 2>&1) && TF12_EXIT=0 || TF12_EXIT=$?
 if [ "$TF12_EXIT" -eq 0 ]; then pass "T-FLAGS-12: exit 0"; else fail "T-FLAGS-12: exit $TF12_EXIT (out: $TF12_OUT)"; fi
-if echo "$TF12_OUT" | grep -q "delegate: installer/install-cli.sh.*--server-url"; then pass "T-FLAGS-12: --server-url in delegation args"; else fail "T-FLAGS-12: --server-url not propagated (got: $TF12_OUT)"; fi
+if grep -q "delegate: installer/install-cli.sh.*--server-url" <<<"$TF12_OUT"; then pass "T-FLAGS-12: --server-url in delegation args"; else fail "T-FLAGS-12: --server-url not propagated (got: $TF12_OUT)"; fi
 rm -rf "$TF12"
 
 # ─── T-FLAGS-13: --skip-docker goes to SERVER delegate ONLY (not CLI) ────────
@@ -498,11 +498,11 @@ make_stubs "$TF13/bin"
 TF13_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF13/repo" \
   env PATH="$TF13/bin:/usr/bin:/bin" bash "$INSTALLER" --server --cli --skip-docker 2>&1) && TF13_EXIT=0 || TF13_EXIT=$?
 if [ "$TF13_EXIT" -eq 0 ]; then pass "T-FLAGS-13: exit 0 with --skip-docker"; else fail "T-FLAGS-13: exit $TF13_EXIT (out: $TF13_OUT)"; fi
-if echo "$TF13_OUT" | grep -q "delegate: server/install.sh"; then pass "T-FLAGS-13: server still delegated with --skip-docker"; else fail "T-FLAGS-13: server not delegated (got: $TF13_OUT)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TF13_OUT"; then pass "T-FLAGS-13: server still delegated with --skip-docker"; else fail "T-FLAGS-13: server not delegated (got: $TF13_OUT)"; fi
 # --skip-docker must appear in the server delegation line
-if echo "$TF13_OUT" | grep "delegate: server/install.sh" | grep -q "\-\-skip-docker"; then pass "T-FLAGS-13: --skip-docker in server delegation args"; else fail "T-FLAGS-13: --skip-docker not in server delegation args (got: $TF13_OUT)"; fi
+if grep -q "\-\-skip-docker" < <(grep "delegate: server/install.sh" <<<"$TF13_OUT"); then pass "T-FLAGS-13: --skip-docker in server delegation args"; else fail "T-FLAGS-13: --skip-docker not in server delegation args (got: $TF13_OUT)"; fi
 # --skip-docker must NOT appear in the CLI delegation line
-if ! echo "$TF13_OUT" | grep "delegate: installer/install-cli.sh" | grep -q "\-\-skip-docker"; then pass "T-FLAGS-13: --skip-docker NOT in cli delegation args"; else fail "T-FLAGS-13: --skip-docker leaked to cli delegation (got: $TF13_OUT)"; fi
+if ! grep -q "\-\-skip-docker" < <(grep "delegate: installer/install-cli.sh" <<<"$TF13_OUT"); then pass "T-FLAGS-13: --skip-docker NOT in cli delegation args"; else fail "T-FLAGS-13: --skip-docker leaked to cli delegation (got: $TF13_OUT)"; fi
 rm -rf "$TF13"
 
 # ─── T-FLAGS-14: --no-path propagates to delegation args ─────────────────────
@@ -513,8 +513,8 @@ make_stubs "$TF14/bin"
 TF14_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF14/repo" \
   env PATH="$TF14/bin:/usr/bin:/bin" bash "$INSTALLER" --cli --no-path 2>&1) && TF14_EXIT=0 || TF14_EXIT=$?
 if [ "$TF14_EXIT" -eq 0 ]; then pass "T-FLAGS-14: exit 0 with --no-path"; else fail "T-FLAGS-14: exit $TF14_EXIT (out: $TF14_OUT)"; fi
-if echo "$TF14_OUT" | grep -q "delegate: installer/install-cli.sh"; then pass "T-FLAGS-14: cli still delegated with --no-path"; else fail "T-FLAGS-14: cli not delegated (got: $TF14_OUT)"; fi
-if echo "$TF14_OUT" | grep -qE "delegate: installer/install-cli.sh.*--no-path|--no-path.*delegate: installer/install-cli.sh"; then pass "T-FLAGS-14: --no-path propagates in delegation args"; else fail "T-FLAGS-14: --no-path not in delegation args (got: $TF14_OUT)"; fi
+if grep -q "delegate: installer/install-cli.sh" <<<"$TF14_OUT"; then pass "T-FLAGS-14: cli still delegated with --no-path"; else fail "T-FLAGS-14: cli not delegated (got: $TF14_OUT)"; fi
+if grep -qE "delegate: installer/install-cli.sh.*--no-path|--no-path.*delegate: installer/install-cli.sh" <<<"$TF14_OUT"; then pass "T-FLAGS-14: --no-path propagates in delegation args"; else fail "T-FLAGS-14: --no-path not in delegation args (got: $TF14_OUT)"; fi
 rm -rf "$TF14"
 
 # ─── T-FLAGS-13B: --cli --skip-docker succeeds (BUG-3 regression guard) ──────
@@ -525,8 +525,8 @@ make_stubs "$TF13B/bin"
 TF13B_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF13B/repo" \
   env PATH="$TF13B/bin:/usr/bin:/bin" bash "$INSTALLER" --cli --skip-docker 2>&1) && TF13B_EXIT=0 || TF13B_EXIT=$?
 if [ "$TF13B_EXIT" -eq 0 ]; then pass "T-FLAGS-13B: --cli --skip-docker exits 0 (no crash)"; else fail "T-FLAGS-13B: exit $TF13B_EXIT — --skip-docker reached install-cli.sh (out: $TF13B_OUT)"; fi
-if echo "$TF13B_OUT" | grep -q "delegate: installer/install-cli.sh"; then pass "T-FLAGS-13B: cli still delegated"; else fail "T-FLAGS-13B: cli not delegated (got: $TF13B_OUT)"; fi
-if ! echo "$TF13B_OUT" | grep "delegate: installer/install-cli.sh" | grep -q "\-\-skip-docker"; then pass "T-FLAGS-13B: --skip-docker filtered from cli delegation"; else fail "T-FLAGS-13B: --skip-docker leaked to cli (got: $TF13B_OUT)"; fi
+if grep -q "delegate: installer/install-cli.sh" <<<"$TF13B_OUT"; then pass "T-FLAGS-13B: cli still delegated"; else fail "T-FLAGS-13B: cli not delegated (got: $TF13B_OUT)"; fi
+if ! grep -q "\-\-skip-docker" < <(grep "delegate: installer/install-cli.sh" <<<"$TF13B_OUT"); then pass "T-FLAGS-13B: --skip-docker filtered from cli delegation"; else fail "T-FLAGS-13B: --skip-docker leaked to cli (got: $TF13B_OUT)"; fi
 rm -rf "$TF13B"
 
 # ─── T-FLAGS-18: --dry-run propagates to delegation line ─────────────────────
@@ -538,8 +538,8 @@ TF18_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF18/repo" \
   env PATH="$TF18/bin:/usr/bin:/bin" bash "$INSTALLER" --server --cli --dry-run 2>&1) && TF18_EXIT=0 || TF18_EXIT=$?
 if [ "$TF18_EXIT" -eq 0 ]; then pass "T-FLAGS-18: exit 0"; else fail "T-FLAGS-18: exit $TF18_EXIT (out: $TF18_OUT)"; fi
 # Both server and cli delegation lines should include --dry-run
-if echo "$TF18_OUT" | grep "delegate: server/install.sh" | grep -q "\-\-dry-run"; then pass "T-FLAGS-18: --dry-run in server delegation"; else fail "T-FLAGS-18: --dry-run not in server delegation (got: $TF18_OUT)"; fi
-if echo "$TF18_OUT" | grep "delegate: installer/install-cli.sh" | grep -q "\-\-dry-run"; then pass "T-FLAGS-18: --dry-run in cli delegation"; else fail "T-FLAGS-18: --dry-run not in cli delegation (got: $TF18_OUT)"; fi
+if grep -q "\-\-dry-run" < <(grep "delegate: server/install.sh" <<<"$TF18_OUT"); then pass "T-FLAGS-18: --dry-run in server delegation"; else fail "T-FLAGS-18: --dry-run not in server delegation (got: $TF18_OUT)"; fi
+if grep -q "\-\-dry-run" < <(grep "delegate: installer/install-cli.sh" <<<"$TF18_OUT"); then pass "T-FLAGS-18: --dry-run in cli delegation"; else fail "T-FLAGS-18: --dry-run not in cli delegation (got: $TF18_OUT)"; fi
 rm -rf "$TF18"
 
 # ─── T-FLAGS-15: --interactive launches wizard (header + detect env) ─────────
@@ -550,7 +550,7 @@ make_stubs "$TF15/bin"
 _tx_capture TF15 env UM_DRY_RUN=1 UM_INSTALL_DIR="$TF15/repo" \
   PATH="$TF15/bin:/usr/bin:/bin" bash "$INSTALLER" --interactive
 # Real wizard must print the installer header and detected environment
-if echo "$TX_OUT_TF15" | grep -q "Detected environment:"; then pass "T-FLAGS-15: wizard header/detect printed"; else fail "T-FLAGS-15: expected wizard header (got: $TX_OUT_TF15)"; fi
+if grep -q "Detected environment:" <<<"$TX_OUT_TF15"; then pass "T-FLAGS-15: wizard header/detect printed"; else fail "T-FLAGS-15: expected wizard header (got: $TX_OUT_TF15)"; fi
 rm -rf "$TF15"
 
 # (T-PCC-1..3 retired 2026-10-14: they pinned the old copy route, which put
@@ -567,7 +567,7 @@ printf '#!/bin/sh\nexit 0\n' > "$TF16/bin/claude"; chmod +x "$TF16/bin/claude"
 TF16_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF16/repo" \
   env PATH="$TF16/bin:/usr/bin:/bin" HOME="$TF16/fakehome" bash "$INSTALLER" --server 2>&1) && TF16_EXIT=0 || TF16_EXIT=$?
 if [ "$TF16_EXIT" -eq 0 ]; then pass "T-FLAGS-16: exit 0"; else fail "T-FLAGS-16: exit $TF16_EXIT (out: $TF16_OUT)"; fi
-if ! echo "$TF16_OUT" | grep -q "delegate: installer/install-plugin-cc.sh"; then pass "T-FLAGS-16: plugin-cc NOT triggered by --server alone"; else fail "T-FLAGS-16: plugin-cc incorrectly triggered (got: $TF16_OUT)"; fi
+if ! grep -q "delegate: installer/install-plugin-cc.sh" <<<"$TF16_OUT"; then pass "T-FLAGS-16: plugin-cc NOT triggered by --server alone"; else fail "T-FLAGS-16: plugin-cc incorrectly triggered (got: $TF16_OUT)"; fi
 rm -rf "$TF16"
 
 # ─── T-FLAGS-17: --yes alone (no other flags, non-TTY) = --all back-compat ───
@@ -581,8 +581,8 @@ make_stubs "$TF17/bin"
 TF17_OUT=$(UM_DRY_RUN=1 UM_INSTALL_DIR="$TF17/repo" \
   env PATH="$TF17/bin:/usr/bin:/bin" HOME="$TF17/fakehome" OPENAI_API_KEY=sk-fake-test-key bash "$INSTALLER" --yes 2>&1 </dev/null) && TF17_EXIT=0 || TF17_EXIT=$?
 if [ "$TF17_EXIT" -eq 0 ]; then pass "T-FLAGS-17: exit 0"; else fail "T-FLAGS-17: exit $TF17_EXIT (out: $TF17_OUT)"; fi
-if echo "$TF17_OUT" | grep -q "delegate: server/install.sh"; then pass "T-FLAGS-17: --yes alone triggers server (--all back-compat)"; else fail "T-FLAGS-17: server not triggered (got: $TF17_OUT)"; fi
-if echo "$TF17_OUT" | grep -q "delegate: installer/install-cli.sh"; then pass "T-FLAGS-17: --yes alone triggers cli (--all back-compat)"; else fail "T-FLAGS-17: cli not triggered (got: $TF17_OUT)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TF17_OUT"; then pass "T-FLAGS-17: --yes alone triggers server (--all back-compat)"; else fail "T-FLAGS-17: server not triggered (got: $TF17_OUT)"; fi
+if grep -q "delegate: installer/install-cli.sh" <<<"$TF17_OUT"; then pass "T-FLAGS-17: --yes alone triggers cli (--all back-compat)"; else fail "T-FLAGS-17: cli not triggered (got: $TF17_OUT)"; fi
 rm -rf "$TF17"
 
 # ─── T-FLAGS-19 (v0.7 G2.3): --yes + --server WITHOUT API key → exit 1 ───────
@@ -596,8 +596,8 @@ TF19_OUT=$(env -i PATH="$TF19/bin:/usr/bin:/bin" HOME="$TF19/fakehome" \
   UM_DRY_RUN=1 UM_INSTALL_DIR="$TF19/repo" \
   bash "$INSTALLER" --server --yes 2>&1) && TF19_EXIT=0 || TF19_EXIT=$?
 if [ "$TF19_EXIT" -ne 0 ]; then pass "T-FLAGS-19: non-zero exit (refuses on missing key)"; else fail "T-FLAGS-19: expected non-zero exit, got 0 (out: $TF19_OUT)"; fi
-if echo "$TF19_OUT" | grep -qi "OPENAI_API_KEY"; then pass "T-FLAGS-19: error names the missing var"; else fail "T-FLAGS-19: error didn't name OPENAI_API_KEY (got: $TF19_OUT)"; fi
-if echo "$TF19_OUT" | grep -q "provider-prefixed"; then pass "T-FLAGS-19: error explains the provider-prefixed key contract"; else fail "T-FLAGS-19: error didn't explain the key contract (got: $TF19_OUT)"; fi
+if grep -qi "OPENAI_API_KEY" <<<"$TF19_OUT"; then pass "T-FLAGS-19: error names the missing var"; else fail "T-FLAGS-19: error didn't name OPENAI_API_KEY (got: $TF19_OUT)"; fi
+if grep -q "provider-prefixed" <<<"$TF19_OUT"; then pass "T-FLAGS-19: error explains the provider-prefixed key contract"; else fail "T-FLAGS-19: error didn't explain the key contract (got: $TF19_OUT)"; fi
 rm -rf "$TF19"
 
 # ─── T-FLAGS-20 (v0.7 G2.3): --yes + --cli alone (no server) does NOT require key ─
@@ -609,7 +609,7 @@ TF20_OUT=$(env -i PATH="$TF20/bin:/usr/bin:/bin" HOME="$TF20/fakehome" \
   UM_DRY_RUN=1 UM_INSTALL_DIR="$TF20/repo" \
   bash "$INSTALLER" --cli --yes 2>&1) && TF20_EXIT=0 || TF20_EXIT=$?
 if [ "$TF20_EXIT" -eq 0 ]; then pass "T-FLAGS-20: --cli --yes exits 0 with no key (CLI doesn't need key)"; else fail "T-FLAGS-20: exit $TF20_EXIT (out: $TF20_OUT)"; fi
-if echo "$TF20_OUT" | grep -q "delegate: installer/install-cli.sh"; then pass "T-FLAGS-20: cli still delegated"; else fail "T-FLAGS-20: cli not delegated (got: $TF20_OUT)"; fi
+if grep -q "delegate: installer/install-cli.sh" <<<"$TF20_OUT"; then pass "T-FLAGS-20: cli still delegated"; else fail "T-FLAGS-20: cli not delegated (got: $TF20_OUT)"; fi
 rm -rf "$TF20"
 
 # ─── T-FLAGS-21 (v0.7 G2.3): --yes + --server with UM_OPENAI_API_KEY also accepted ─
@@ -621,7 +621,7 @@ TF21_OUT=$(env -i PATH="$TF21/bin:/usr/bin:/bin" HOME="$TF21/fakehome" \
   UM_DRY_RUN=1 UM_INSTALL_DIR="$TF21/repo" UM_OPENAI_API_KEY=sk-fake-um-prefix \
   bash "$INSTALLER" --server --yes 2>&1) && TF21_EXIT=0 || TF21_EXIT=$?
 if [ "$TF21_EXIT" -eq 0 ]; then pass "T-FLAGS-21: exit 0 with UM_OPENAI_API_KEY"; else fail "T-FLAGS-21: exit $TF21_EXIT (out: $TF21_OUT)"; fi
-if echo "$TF21_OUT" | grep -q "delegate: server/install.sh"; then pass "T-FLAGS-21: server delegated when alt key var set"; else fail "T-FLAGS-21: server not delegated (got: $TF21_OUT)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TF21_OUT"; then pass "T-FLAGS-21: server delegated when alt key var set"; else fail "T-FLAGS-21: server not delegated (got: $TF21_OUT)"; fi
 rm -rf "$TF21"
 
 # ─── T-FLAGS-22 (v0.7 G2.3): --yes + Ollama provider does NOT require API key ─
@@ -634,7 +634,7 @@ TF22_OUT=$(env -i PATH="$TF22/bin:/usr/bin:/bin" HOME="$TF22/fakehome" \
   UM_EMBEDDING_PROVIDER=ollama UM_SUMMARIZER_PROVIDER=ollama UM_FACTS_PROVIDER=ollama \
   bash "$INSTALLER" --server --yes 2>&1) && TF22_EXIT=0 || TF22_EXIT=$?
 if [ "$TF22_EXIT" -eq 0 ]; then pass "T-FLAGS-22: ollama path skips key guard"; else fail "T-FLAGS-22: exit $TF22_EXIT (out: $TF22_OUT)"; fi
-if echo "$TF22_OUT" | grep -q "delegate: server/install.sh"; then pass "T-FLAGS-22: server delegated under ollama config"; else fail "T-FLAGS-22: server not delegated (got: $TF22_OUT)"; fi
+if grep -q "delegate: server/install.sh" <<<"$TF22_OUT"; then pass "T-FLAGS-22: server delegated under ollama config"; else fail "T-FLAGS-22: server not delegated (got: $TF22_OUT)"; fi
 rm -rf "$TF22"
 
 # ─── T-WIZ-PREREQ: the wizard stops at a missing prerequisite before asking more ──
@@ -651,11 +651,11 @@ chmod +x "$TWP/bin/python3"
 TWP_OUT=$(printf '1\n\n\n\n\n\n' | env PATH="$TWP/bin:/usr/bin:/bin" HOME="$TWP" \
   UM_INSTALL_DIR="$TWP/repo" bash "$INSTALLER" --interactive 2>&1) && TWP_EXIT=0 || TWP_EXIT=$?
 if [ "$TWP_EXIT" -ne 0 ]; then pass "T-WIZ-PREREQ: non-zero exit"; else fail "T-WIZ-PREREQ: expected non-zero exit"; fi
-if echo "$TWP_OUT" | grep -q "required tools not found.*PyYAML"; then pass "T-WIZ-PREREQ: names PyYAML"; else fail "T-WIZ-PREREQ: PyYAML not named (got: $TWP_OUT)"; fi
+if grep -q "required tools not found.*PyYAML" <<<"$TWP_OUT"; then pass "T-WIZ-PREREQ: names PyYAML"; else fail "T-WIZ-PREREQ: PyYAML not named (got: $TWP_OUT)"; fi
 # `read -p` prompts are silent without a TTY; the provider menu is echoed, so it marks "asked more".
-if echo "$TWP_OUT" | grep -q "Provider setup"; then fail "T-WIZ-PREREQ: kept asking before failing"; else pass "T-WIZ-PREREQ: fails before the next prompt"; fi
-if echo "$TWP_OUT" | grep -q "PyYAML: .*apt install python3-yaml"; then pass "T-WIZ-PREREQ: apt hint shown"; else fail "T-WIZ-PREREQ: no apt hint"; fi
-if echo "$TWP_OUT" | grep -q "v0\.5\.0"; then fail "T-WIZ-PREREQ: stale v0.5.0 banner"; else pass "T-WIZ-PREREQ: banner not pinned to v0.5.0"; fi
+if grep -q "Provider setup" <<<"$TWP_OUT"; then fail "T-WIZ-PREREQ: kept asking before failing"; else pass "T-WIZ-PREREQ: fails before the next prompt"; fi
+if grep -q "PyYAML: .*apt install python3-yaml" <<<"$TWP_OUT"; then pass "T-WIZ-PREREQ: apt hint shown"; else fail "T-WIZ-PREREQ: no apt hint"; fi
+if grep -q "v0\.5\.0" <<<"$TWP_OUT"; then fail "T-WIZ-PREREQ: stale v0.5.0 banner"; else pass "T-WIZ-PREREQ: banner not pinned to v0.5.0"; fi
 rm -rf "$TWP"
 
 # ─── T-WIZ-CAPTURE: a server install turns capture on ────────────────────────
@@ -676,19 +676,19 @@ TWC=$(mktemp -d)
 make_stubs "$TWC/bin"; _capture_repo "$TWC/repo"
 TWC_OUT=$(cd "$TWC" && printf '4\n\n4\nY\n' | env PATH="$TWC/bin:/usr/bin:/bin" HOME="$TWC" \
   UM_INSTALL_DIR="$TWC/repo" bash "$INSTALLER" --interactive 2>&1) || true
-if echo "$TWC_OUT" | grep -q "CAPTURE writes=true mount=rw"; then pass "T-WIZ-CAPTURE: server/install.sh gets writes on + rw"; else fail "T-WIZ-CAPTURE: capture not on (got: $(echo "$TWC_OUT" | grep CAPTURE))"; fi
-if echo "$TWC_OUT" | grep -q "Capture: on"; then pass "T-WIZ-CAPTURE: summary says capture is on"; else fail "T-WIZ-CAPTURE: summary silent about capture"; fi
+if grep -q "CAPTURE writes=true mount=rw" <<<"$TWC_OUT"; then pass "T-WIZ-CAPTURE: server/install.sh gets writes on + rw"; else fail "T-WIZ-CAPTURE: capture not on (got: $(echo "$TWC_OUT" | grep CAPTURE))"; fi
+if grep -q "Capture: on" <<<"$TWC_OUT"; then pass "T-WIZ-CAPTURE: summary says capture is on"; else fail "T-WIZ-CAPTURE: summary silent about capture"; fi
 # An explicit export still wins (an operator who wants a read-only server).
 TWC_OUT=$(cd "$TWC" && printf '4\n\n4\nY\n' | env PATH="$TWC/bin:/usr/bin:/bin" HOME="$TWC" UM_MCP_WRITE_ENABLED=false UM_MOUNT_MODE=ro \
   UM_INSTALL_DIR="$TWC/repo" bash "$INSTALLER" --interactive 2>&1) || true
-if echo "$TWC_OUT" | grep -q "CAPTURE writes=false mount=ro"; then pass "T-WIZ-CAPTURE: an explicit export wins"; else fail "T-WIZ-CAPTURE: explicit export overridden (got: $(echo "$TWC_OUT" | grep CAPTURE))"; fi
+if grep -q "CAPTURE writes=false mount=ro" <<<"$TWC_OUT"; then pass "T-WIZ-CAPTURE: an explicit export wins"; else fail "T-WIZ-CAPTURE: explicit export overridden (got: $(echo "$TWC_OUT" | grep CAPTURE))"; fi
 # _twc_yes <pair> <label> [VAR=value ...]: a `--server --yes` install into
 # $TWC/repo with those exports must hand server/install.sh exactly that pair.
 _twc_yes() {
   local want="$1" label="$2" out; shift 2
   out=$(env PATH="$TWC/bin:/usr/bin:/bin" HOME="$TWC" OPENAI_API_KEY=sk-test "$@" \
     UM_INSTALL_DIR="$TWC/repo" bash "$INSTALLER" --server --yes 2>&1) || true
-  if echo "$out" | grep -qx "CAPTURE $want"; then pass "T-WIZ-CAPTURE: $label"; else fail "T-WIZ-CAPTURE: $label (got: $(echo "$out" | grep CAPTURE))"; fi
+  if grep -qx "CAPTURE $want" <<<"$out"; then pass "T-WIZ-CAPTURE: $label"; else fail "T-WIZ-CAPTURE: $label (got: $(echo "$out" | grep CAPTURE))"; fi
 }
 # --yes / flag installs turn capture on too (operator ruling 2026-10-14, so an
 # AI agent driving the non-interactive path gets a server that accepts
@@ -697,7 +697,7 @@ _twc_yes() {
 _twc_yes "writes=true mount=rw" "--yes server install turns capture on"
 _twc_yes "writes=false mount=ro" "--yes honours an explicit export" UM_MCP_WRITE_ENABLED=false UM_MOUNT_MODE=ro
 TWC_OUT=$(env PATH="$TWC/bin:/usr/bin:/bin" HOME="$TWC" UM_INSTALL_DIR="$TWC/repo" bash "$INSTALLER" --cli --yes 2>&1) || true
-if [ "$(echo "$TWC_OUT" | grep -c "CAPTURE")" = 1 ] && echo "$TWC_OUT" | grep -q "CAPTURE writes=unset mount=unset"; then pass "T-WIZ-CAPTURE: --cli-only exports nothing"; else fail "T-WIZ-CAPTURE: --cli got capture vars (got: $(echo "$TWC_OUT" | grep CAPTURE | tr '\n' ' '))"; fi
+if [ "$(echo "$TWC_OUT" | grep -c "CAPTURE")" = 1 ] && grep -q "CAPTURE writes=unset mount=unset" <<<"$TWC_OUT"; then pass "T-WIZ-CAPTURE: --cli-only exports nothing"; else fail "T-WIZ-CAPTURE: --cli got capture vars (got: $(echo "$TWC_OUT" | grep CAPTURE | tr '\n' ' '))"; fi
 # Either switch exported alone sets the other to match: server/install.sh
 # refuses a rw mount without writes, and writes on a ro mount fail every
 # capture. The numeric forms server/install.sh accepts count too.
@@ -722,7 +722,7 @@ printf 'UM_MCP_WRITE_ENABLED=false\nUM_MOUNT_MODE=ro\n' > "$TWC/repo/server/.env
 _twc_yes "writes=unset mount=unset" "--yes re-run keeps server/.env's switches"
 TWC_OUT=$(cd "$TWC" && printf '4\n\n4\nY\n' | env PATH="$TWC/bin:/usr/bin:/bin" HOME="$TWC" \
   UM_INSTALL_DIR="$TWC/repo" bash "$INSTALLER" --interactive 2>&1) || true
-if echo "$TWC_OUT" | grep -q "CAPTURE writes=unset mount=unset" && echo "$TWC_OUT" | grep -q "Capture: as set in the existing server/.env"; then pass "T-WIZ-CAPTURE: wizard re-run keeps server/.env's switches and says so"; else fail "T-WIZ-CAPTURE: wizard re-run (got: $(echo "$TWC_OUT" | grep -i capture | tr '\n' ' '))"; fi
+if grep -q "CAPTURE writes=unset mount=unset" <<<"$TWC_OUT" && grep -q "Capture: as set in the existing server/.env" <<<"$TWC_OUT"; then pass "T-WIZ-CAPTURE: wizard re-run keeps server/.env's switches and says so"; else fail "T-WIZ-CAPTURE: wizard re-run (got: $(echo "$TWC_OUT" | grep -i capture | tr '\n' ' '))"; fi
 # An export on a re-run still moves both switches: the mount must not come from
 # .env, or writes=true lands on a ro mount (every capture fails) and
 # writes=false on a rw one (server/install.sh refuses).
@@ -776,7 +776,7 @@ printf '#!/usr/bin/env bash\necho CLI-RAN\n' > "$TPS/repo/installer/install-cli.
 TPS_OUT=$(cd "$TPS" && cat "$INSTALLER" | env PATH="$TPS/bin:/usr/bin:/bin" HOME="$TPS" OPENAI_API_KEY=sk-test \
   UM_INSTALL_DIR="$TPS/repo" bash -s -- --server --cli --yes 2>&1) && TPS_EXIT=0 || TPS_EXIT=$?
 if [ "$TPS_EXIT" -eq 0 ]; then pass "T-PIPED-STDIN: the piped install exits 0"; else fail "T-PIPED-STDIN: the piped install exited $TPS_EXIT"; fi
-if echo "$TPS_OUT" | grep -qx "SERVER-RAN" && echo "$TPS_OUT" | grep -qx "CLI-RAN"; then pass "T-PIPED-STDIN: the CLI step runs after a server step that reads stdin"; else fail "T-PIPED-STDIN: a step was skipped (got: $(echo "$TPS_OUT" | tail -4 | tr '\n' ' '))"; fi
+if grep -qx "SERVER-RAN" <<<"$TPS_OUT" && grep -qx "CLI-RAN" <<<"$TPS_OUT"; then pass "T-PIPED-STDIN: the CLI step runs after a server step that reads stdin"; else fail "T-PIPED-STDIN: a step was skipped (got: $(echo "$TPS_OUT" | tail -4 | tr '\n' ' '))"; fi
 if [ -f "$TPS/server-stdin" ] && [ ! -s "$TPS/server-stdin" ]; then pass "T-PIPED-STDIN: the server step read none of the installer"; else fail "T-PIPED-STDIN: the server step read $(wc -c < "$TPS/server-stdin" 2>/dev/null || echo '?') bytes of the installer"; fi
 rm -rf "$TPS"
 
@@ -825,7 +825,7 @@ cp "$INSTALLER" "$TSC/clone/installer/install.sh"
 printf '#!/usr/bin/env bash\necho "SERVER-FROM $(cd "$(dirname "$0")/.." && pwd)"\n' > "$TSC/clone/server/install.sh"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash "$TSC/clone/installer/install.sh" --server --yes 2>&1) || true
-if echo "$TSC_OUT" | grep -qx "SERVER-FROM $TSC/clone"; then pass "T-SELF-CLONE: the clone's own server/install.sh ran"; else fail "T-SELF-CLONE: clone's server installer not run (got: $(echo "$TSC_OUT" | tail -5 | tr '\n' ' '))"; fi
+if grep -qx "SERVER-FROM $TSC/clone" <<<"$TSC_OUT"; then pass "T-SELF-CLONE: the clone's own server/install.sh ran"; else fail "T-SELF-CLONE: clone's server installer not run (got: $(echo "$TSC_OUT" | tail -5 | tr '\n' ' '))"; fi
 if [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: no clone or pull"; else fail "T-SELF-CLONE: git ran: $(tr '\n' ' ' < "$TSC/git.log")"; fi
 if [ ! -e "$TSC/home/universal-memory" ]; then pass "T-SELF-CLONE: ~/universal-memory untouched"; else fail "T-SELF-CLONE: ~/universal-memory was created"; fi
 # A downloaded copy is not a checkout: /tmp/x/install.sh next to a planted
@@ -834,21 +834,21 @@ mkdir -p "$TSC/dl" "$TSC/.git"; cp "$INSTALLER" "$TSC/dl/install.sh"; : > "$TSC/
 mkdir -p "$TSC/server"; printf '#!/usr/bin/env bash\necho PLANTED-RAN\n' > "$TSC/server/install.sh"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash "$TSC/dl/install.sh" --server --yes 2>&1) || true
-if ! echo "$TSC_OUT" | grep -q "PLANTED-RAN" && grep -q "git clone .* $TSC/home/universal-memory" "$TSC/git.log"; then pass "T-SELF-CLONE: a downloaded copy clones instead of running a planted server/install.sh"; else fail "T-SELF-CLONE: downloaded copy (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
-if echo "$TSC_OUT" | grep -q "note: not installing from $TSC"; then pass "T-SELF-CLONE: the rejected checkout is named"; else fail "T-SELF-CLONE: rejection was silent"; fi
+if ! grep -q "PLANTED-RAN" <<<"$TSC_OUT" && grep -q "git clone .* $TSC/home/universal-memory" "$TSC/git.log"; then pass "T-SELF-CLONE: a downloaded copy clones instead of running a planted server/install.sh"; else fail "T-SELF-CLONE: downloaded copy (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
+if grep -q "note: not installing from $TSC" <<<"$TSC_OUT"; then pass "T-SELF-CLONE: the rejected checkout is named"; else fail "T-SELF-CLONE: rejection was silent"; fi
 # A different installer/install.sh beside the planted server/install.sh does
 # not make the downloaded copy's parent a checkout either.
 mkdir -p "$TSC/installer"; cp "$INSTALLER" "$TSC/installer/install.sh"; : > "$TSC/git.log"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash "$TSC/dl/install.sh" --server --yes 2>&1) || true
-if ! echo "$TSC_OUT" | grep -q "PLANTED-RAN" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: another installer/install.sh beside it does not make a checkout"; else fail "T-SELF-CLONE: -ef (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
+if ! grep -q "PLANTED-RAN" <<<"$TSC_OUT" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: another installer/install.sh beside it does not make a checkout"; else fail "T-SELF-CLONE: -ef (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
 # Position, not just identity: a planted installer/install.sh that LINKS to the
 # downloaded copy passes -ef, and on Git Bash -O passes for every file, so the
 # script itself must sit in the checkout's installer/ (FCP pass 1, codex HOLD).
 rm -f "$TSC/installer/install.sh"; ln -s "$TSC/dl/install.sh" "$TSC/installer/install.sh"; : > "$TSC/git.log"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash "$TSC/dl/install.sh" --server --yes 2>&1) || true
-if ! echo "$TSC_OUT" | grep -q "PLANTED-RAN" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: a planted link back to a downloaded copy does not make a checkout"; else fail "T-SELF-CLONE: position (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
+if ! grep -q "PLANTED-RAN" <<<"$TSC_OUT" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: a planted link back to a downloaded copy does not make a checkout"; else fail "T-SELF-CLONE: position (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
 # Identity: a script inside a checkout's installer/ that is not its install.sh
 # (installer/other.sh beside a different installer/install.sh) is not that
 # checkout's installer (-ef, not -e; round 11).
@@ -857,7 +857,7 @@ cp "$INSTALLER" "$TSC/c2/installer/other.sh"; cp "$INSTALLER" "$TSC/c2/installer
 printf '#!/usr/bin/env bash\necho PLANTED-RAN\n' > "$TSC/c2/server/install.sh"; : > "$TSC/git.log"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash "$TSC/c2/installer/other.sh" --server --yes 2>&1) || true
-if ! echo "$TSC_OUT" | grep -q "PLANTED-RAN" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: a script that is not the checkout's install.sh is not vouched for"; else fail "T-SELF-CLONE: -ef (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
+if ! grep -q "PLANTED-RAN" <<<"$TSC_OUT" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: a script that is not the checkout's install.sh is not vouched for"; else fail "T-SELF-CLONE: -ef (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
 # Ownership: the script's own checkout whose server/install.sh is not the
 # user's file (a symlink to a root-owned one) is rejected too. Skipped as root,
 # and on Git Bash, where -O is true for every file.
@@ -867,7 +867,7 @@ if [ "$(id -u)" != 0 ] && [ "$_tsc_o" = 1 ]; then
   ln -s "$(command -v env)" "$TSC/unowned/server/install.sh"; : > "$TSC/git.log"
   TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
     bash "$TSC/unowned/installer/install.sh" --server --yes 2>&1) || true
-  if echo "$TSC_OUT" | grep -q "note: not installing from $TSC/unowned" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: a server/install.sh the user does not own is rejected"; else fail "T-SELF-CLONE: -O (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
+  if grep -q "note: not installing from $TSC/unowned" <<<"$TSC_OUT" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: a server/install.sh the user does not own is rejected"; else fail "T-SELF-CLONE: -O (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
 else
   echo "  SKIP: T-SELF-CLONE -O case (root, or Git Bash where -O is always true)"
 fi
@@ -879,7 +879,7 @@ mkdir -p "$TSC/nogit/installer" "$TSC/nogit/server"; cp "$INSTALLER" "$TSC/nogit
 printf '#!/usr/bin/env bash\necho PLANTED-RAN\n' > "$TSC/nogit/server/install.sh"; : > "$TSC/git.log"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash "$TSC/nogit/installer/install.sh" --server --yes 2>&1) || true
-if ! echo "$TSC_OUT" | grep -q "PLANTED-RAN" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: a tree that is not a git checkout is not trusted"; else fail "T-SELF-CLONE: .git (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
+if ! grep -q "PLANTED-RAN" <<<"$TSC_OUT" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: a tree that is not a git checkout is not trusted"; else fail "T-SELF-CLONE: .git (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' '))"; fi
 # --remote sources two libraries; a downloaded copy must not take them from
 # beside itself (round 12): only a trusted checkout supplies them, otherwise
 # the clone does. Each source ships a sentinel um_verify_endpoint, so the test
@@ -896,42 +896,42 @@ printf 'echo PLANTED-RAN\n' | tee "$TSC/dl2/lib/marker-block.sh" > "$TSC/plugins
 rm -rf "$TSC/home/universal-memory"; : > "$TSC/git.log"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" STUB_CLONE_LIBS=1 \
   bash "$TSC/dl2/install.sh" --remote http://127.0.0.1:9 --yes 2>&1) || true
-if ! echo "$TSC_OUT" | grep -q "PLANTED-RAN" && echo "$TSC_OUT" | grep -q "SENTINEL-FROM-CLONE" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: --remote from a downloaded copy uses the clone's libraries, not the planted ones"; else fail "T-SELF-CLONE: --remote downloaded copy (got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' '))"; fi
+if ! grep -q "PLANTED-RAN" <<<"$TSC_OUT" && grep -q "SENTINEL-FROM-CLONE" <<<"$TSC_OUT" && grep -q "git clone" "$TSC/git.log"; then pass "T-SELF-CLONE: --remote from a downloaded copy uses the clone's libraries, not the planted ones"; else fail "T-SELF-CLONE: --remote downloaded copy (got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' '))"; fi
 rm -rf "$TSC/home/universal-memory"
 # ...and from a trusted checkout it uses that checkout's own, with no clone.
 _tsc_libs "$TSC/clone" SENTINEL-FROM-CHECKOUT; : > "$TSC/git.log"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" \
   bash "$TSC/clone/installer/install.sh" --remote http://127.0.0.1:9 --yes 2>&1) || true
-if echo "$TSC_OUT" | grep -q "SENTINEL-FROM-CHECKOUT" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: --remote from a trusted checkout uses its own libraries"; else fail "T-SELF-CLONE: --remote checkout (got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
+if grep -q "SENTINEL-FROM-CHECKOUT" <<<"$TSC_OUT" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: --remote from a trusted checkout uses its own libraries"; else fail "T-SELF-CLONE: --remote checkout (got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
 # ...even when UM_INSTALL_DIR points elsewhere, so the clone fallback cannot
 # stand in for the checkout's own lookup (round 13: a typo there passed).
 : > "$TSC/git.log"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" UM_INSTALL_DIR="$TSC/elsewhere" \
   bash "$TSC/clone/installer/install.sh" --remote http://127.0.0.1:9 --yes 2>&1) || true
-if echo "$TSC_OUT" | grep -q "SENTINEL-FROM-CHECKOUT" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: --remote prefers the trusted checkout over UM_INSTALL_DIR"; else fail "T-SELF-CLONE: --remote checkout vs UM_INSTALL_DIR (got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
+if grep -q "SENTINEL-FROM-CHECKOUT" <<<"$TSC_OUT" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: --remote prefers the trusted checkout over UM_INSTALL_DIR"; else fail "T-SELF-CLONE: --remote checkout vs UM_INSTALL_DIR (got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
 rm -rf "$TSC/elsewhere"
 # The wizard library likewise comes only from a trusted checkout: a downloaded
 # copy beside a planted wizard-lib.sh refuses the wizard (FCP pass 3 HOLD).
 printf 'echo PLANTED-RAN\n' > "$TSC/dl2/wizard-lib.sh"
 TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" \
   bash "$TSC/dl2/install.sh" --interactive 2>&1 </dev/null) && TSC_RC=0 || TSC_RC=$?
-if [ "$TSC_RC" -ne 0 ] && ! echo "$TSC_OUT" | grep -q "PLANTED-RAN" && echo "$TSC_OUT" | grep -q "the setup wizard runs only from a git clone"; then pass "T-SELF-CLONE: the wizard refuses outside a trusted checkout"; else fail "T-SELF-CLONE: wizard (rc=$TSC_RC, got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' '))"; fi
+if [ "$TSC_RC" -ne 0 ] && ! grep -q "PLANTED-RAN" <<<"$TSC_OUT" && grep -q "the setup wizard runs only from a git clone" <<<"$TSC_OUT"; then pass "T-SELF-CLONE: the wizard refuses outside a trusted checkout"; else fail "T-SELF-CLONE: wizard (rc=$TSC_RC, got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' '))"; fi
 # Piped (curl | bash -s -- --interactive): no script file, so a wizard-lib.sh
 # planted in the working directory must not run either.
 TSC_OUT=$(cd "$TSC/dl2" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" \
   bash -s -- --interactive < "$INSTALLER" 2>&1) && TSC_RC=0 || TSC_RC=$?
-if [ "$TSC_RC" -ne 0 ] && ! echo "$TSC_OUT" | grep -q "PLANTED-RAN"; then pass "T-SELF-CLONE: a piped wizard ignores a wizard-lib.sh in the working directory"; else fail "T-SELF-CLONE: piped wizard (rc=$TSC_RC, got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' '))"; fi
+if [ "$TSC_RC" -ne 0 ] && ! grep -q "PLANTED-RAN" <<<"$TSC_OUT"; then pass "T-SELF-CLONE: a piped wizard ignores a wizard-lib.sh in the working directory"; else fail "T-SELF-CLONE: piped wizard (rc=$TSC_RC, got: $(echo "$TSC_OUT" | tail -3 | tr '\n' ' '))"; fi
 # A non-git copy already at the clone target gets a clear error, not git's.
 mkdir -p "$TSC/zipcopy/server"; : > "$TSC/zipcopy/server/install.sh"
 TSC_OUT=$(env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test UM_INSTALL_DIR="$TSC/zipcopy" \
   bash "$INSTALLER" --server --yes 2>&1) && TSC_RC=0 || TSC_RC=$?
-if [ "$TSC_RC" -ne 0 ] && echo "$TSC_OUT" | grep -q "exists but is not a git clone"; then pass "T-SELF-CLONE: a non-git copy at the target is named"; else fail "T-SELF-CLONE: non-git target (rc=$TSC_RC, got: $(echo "$TSC_OUT" | tail -2 | tr '\n' ' '))"; fi
+if [ "$TSC_RC" -ne 0 ] && grep -q "exists but is not a git clone" <<<"$TSC_OUT"; then pass "T-SELF-CLONE: a non-git copy at the target is named"; else fail "T-SELF-CLONE: non-git target (rc=$TSC_RC, got: $(echo "$TSC_OUT" | tail -2 | tr '\n' ' '))"; fi
 # A CDPATH that resolves `installer/..` makes cd print the directory into the
 # substitution; detection must still find the clone (round-5 review).
 : > "$TSC/git.log"
 TSC_OUT=$(cd "$TSC/clone" && env CDPATH=".:$TSC" PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash installer/install.sh --server --yes 2>&1) || true
-if echo "$TSC_OUT" | grep -qx "SERVER-FROM $TSC/clone" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: CDPATH does not break detection"; else fail "T-SELF-CLONE: CDPATH (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
+if grep -qx "SERVER-FROM $TSC/clone" <<<"$TSC_OUT" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: CDPATH does not break detection"; else fail "T-SELF-CLONE: CDPATH (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
 # A script path with backslashes, as PowerShell or cmd hand one to bash.exe
 # ("C:\...\installer\install.sh"): on Git Bash and Cygwin they separate
 # directories. The directory test found no `/`, took the working directory for
@@ -958,13 +958,13 @@ case "$(uname -s)" in
     : > "$TSC/git.log"
     TSC_OUT=$(cd "$TSC" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
       bash "$_tsc_bs/installer/install.sh" --server --yes 2>&1) || true
-    if echo "$TSC_OUT" | grep -qxF "SERVER-FROM $_tsc_bs" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: off Windows a backslash in a directory name is not a separator"; else fail "T-SELF-CLONE: backslash in a directory name (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
+    if grep -qxF "SERVER-FROM $_tsc_bs" <<<"$TSC_OUT" && [ ! -s "$TSC/git.log" ]; then pass "T-SELF-CLONE: off Windows a backslash in a directory name is not a separator"; else fail "T-SELF-CLONE: backslash in a directory name (got: $(echo "$TSC_OUT" | tail -4 | tr '\n' ' ') git: $(tr '\n' ' ' < "$TSC/git.log"))"; fi
     ;;
 esac
 # Control: piped (curl | bash) has no script file, so ~/universal-memory stays the default.
 TSC_OUT=$(cd "$TSC/clone" && env PATH="$TSC/bin:/usr/bin:/bin" HOME="$TSC/home" OPENAI_API_KEY=sk-test \
   bash -s -- --server --yes --dry-run < "$INSTALLER" 2>&1) || true
-if echo "$TSC_OUT" | grep -q "would: git clone .* $TSC/home/universal-memory"; then pass "T-SELF-CLONE: piped install still clones to ~/universal-memory"; else fail "T-SELF-CLONE: piped default changed (got: $(echo "$TSC_OUT" | tail -5 | tr '\n' ' '))"; fi
+if grep -q "would: git clone .* $TSC/home/universal-memory" <<<"$TSC_OUT"; then pass "T-SELF-CLONE: piped install still clones to ~/universal-memory"; else fail "T-SELF-CLONE: piped default changed (got: $(echo "$TSC_OUT" | tail -5 | tr '\n' ' '))"; fi
 rm -rf "$TSC"
 
 # ─── T-OPENSSL: openssl only when server/install.sh must generate a token ────
@@ -987,8 +987,8 @@ _tos_run() { env -i PATH="$TOS/bin" HOME="$TOS" OPENAI_API_KEY=sk-test UM_INSTAL
 _tos_check() { # <label> <want: named|not-named> [VAR=value ...]
   local label="$1" want="$2" got out; shift 2
   out=$(_tos_run "$@")
-  if echo "$out" | grep -q "required tools not found in PATH: .*openssl"; then got=named
-  elif echo "$out" | grep -q "delegate: server/install.sh"; then got=not-named   # positive control: the run got past the check
+  if grep -q "required tools not found in PATH: .*openssl" <<<"$out"; then got=named
+  elif grep -q "delegate: server/install.sh" <<<"$out"; then got=not-named   # positive control: the run got past the check
   else got="neither (got: $(echo "$out" | tail -2 | tr '\n' ' '))"; fi
   if [ "$got" = "$want" ]; then pass "T-OPENSSL: $label"; else fail "T-OPENSSL: $label (openssl $got)"; fi
 }
