@@ -96,17 +96,17 @@ raw_input=$(cat)
 # ---------------------------------------------------------------------------
 
 # Validate required separators are present
-if ! printf '%s' "$raw_input" | grep -qF -- '===UM-OLD-STATE==='; then
+if ! grep -qF -- '===UM-OLD-STATE===' <<<"$raw_input"; then
   echo "[um-update-state] missing ===UM-OLD-STATE=== separator in stdin" >&2
   exit 0
 fi
 
-if ! printf '%s' "$raw_input" | grep -qF -- '===UM-SESSION-SUMMARY==='; then
+if ! grep -qF -- '===UM-SESSION-SUMMARY===' <<<"$raw_input"; then
   echo "[um-update-state] missing ===UM-SESSION-SUMMARY=== separator in stdin" >&2
   exit 0
 fi
 
-if ! printf '%s' "$raw_input" | grep -qF -- '===UM-END==='; then
+if ! grep -qF -- '===UM-END===' <<<"$raw_input"; then
   echo "[um-update-state] missing ===UM-END=== separator in stdin" >&2
   exit 0
 fi
@@ -364,7 +364,7 @@ unset _UM_SYSTEM_PROMPT _UM_USER_PROMPT _UM_MODEL
 # ---------------------------------------------------------------------------
 
 # 1. Starts with ---\n (has frontmatter)
-if ! printf '%s' "$state_doc" | head -1 | grep -qF -- '---'; then
+if ! grep -qF -- '---' < <(head -1 <<<"$state_doc"); then
   echo "[um-update-state] LLM output malformed, rejecting (missing frontmatter start)" >&2
   exit 0
 fi
@@ -387,7 +387,7 @@ required_headers=(
 )
 
 for header in "${required_headers[@]}"; do
-  if ! printf '%s' "$state_doc" | grep -qF -- "$header"; then
+  if ! grep -qF -- "$header" <<<"$state_doc"; then
     echo "[um-update-state] LLM output malformed, rejecting (missing '$header')" >&2
     exit 0
   fi

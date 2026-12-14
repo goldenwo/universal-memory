@@ -157,8 +157,8 @@ if _list_out=$(copilot plugin list </dev/null 2>/dev/null); then
     | LC_ALL=C sed -E 's/^[[:space:]]*[^[:space:][:alnum:]]+ //' || true)
   if [ -n "$_installed" ]; then
     _listed="yes"
-  elif ! printf '%s\n' "$_list_out" | grep -qF "$_PLUGIN" \
-    && printf '%s\n' "$_list_out" | LC_ALL=C grep -qE -e '^[[:space:]]*No plugins installed' -e "$_entry_re"; then
+  elif ! grep -qF "$_PLUGIN" <<<"$_list_out" \
+    && LC_ALL=C grep -qE -e '^[[:space:]]*No plugins installed' -e "$_entry_re" <<<"$_list_out"; then
     _listed="no"
   fi
 fi

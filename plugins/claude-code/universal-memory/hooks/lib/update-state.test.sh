@@ -349,6 +349,33 @@ assert_contains "T4: old content preserved — Current focus" "$T4_OUT" "Writing
 assert_contains "T4: all headers present" "$T4_OUT" "## Current focus"
 
 # ============================================================
+# Test 4b: A long old state still finds its separators
+#          A pipe into grep -q under pipefail lost the match once the
+#          input outgrew the pipe's buffer, so the input was rejected
+#          as having no ===UM-OLD-STATE=== separator.
+# ============================================================
+echo "=== Test 4b: Long input — separators are still found ==="
+
+write_mock_curl "$MOCK_BIN" "$SAMPLE_OLD_STATE_FILE"
+
+T4B_TAIL=$(head -c 400000 /dev/zero | tr '\0' 'x')
+T4B_INPUT=$(make_stdin "$SAMPLE_OLD_STATE
+$T4B_TAIL" "$SAMPLE_SUMMARY")
+T4B_PATH="$MOCK_BIN:$PATH"
+
+T4B_OUT=$(PATH="$T4B_PATH" bash "$UPDATE_STATE" <<< "$T4B_INPUT" 2>/dev/null)
+T4B_EXIT=$?
+T4B_STDERR=$(PATH="$T4B_PATH" bash "$UPDATE_STATE" <<< "$T4B_INPUT" 2>&1 >/dev/null)
+
+assert_eq "T4b: exit code 0 on a long input" "$T4B_EXIT" "0"
+assert_not_empty "T4b: stdout is non-empty on a long input" "$T4B_OUT"
+assert_contains "T4b: the merged state is returned" "$T4B_OUT" "## Current focus"
+case "$T4B_STDERR" in
+  *"missing ==="*) fail "T4b: a separator was reported missing on a long input" ;;
+  *)               pass "T4b: no separator reported missing on a long input" ;;
+esac
+
+# ============================================================
 # Test 5: Malformed LLM output (missing required headers)
 #         → empty stdout, error on stderr
 # ============================================================
