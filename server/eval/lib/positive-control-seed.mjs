@@ -14,7 +14,7 @@
 // 2026-09-04: it writes recallable dated points into whatever collection/userId the env names).
 
 import { QdrantClient } from '@qdrant/js-client-rest';
-import { Memory } from 'mem0ai/oss';
+import { Memory } from '../../lib/mem0.mjs';
 import { wrapMem0Read } from '../../lib/mem0-read.mjs';
 import { umAdd } from '../../lib/add.mjs';
 import { getEmbedderConfig } from '../../lib/embed.mjs';

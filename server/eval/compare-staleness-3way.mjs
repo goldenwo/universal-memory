@@ -64,7 +64,7 @@ async function main() {
   if (!process.env.OPENAI_API_KEY) { try { process.loadEnvFile?.(); } catch { /* no ./.env */ } }
   if (!process.env.OPENAI_API_KEY) { console.error('[staleness-3way] OPENAI_API_KEY not set — run: node --env-file=.env eval/compare-staleness-3way.mjs'); process.exit(2); }
 
-  const { Memory } = await import('mem0ai/oss');
+  const { Memory } = await import('../lib/mem0.mjs');
   const { QdrantClient } = await import('@qdrant/js-client-rest');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');

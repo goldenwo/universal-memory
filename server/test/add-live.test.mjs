@@ -12,7 +12,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Memory } from 'mem0ai/oss';
+import { Memory } from '../lib/mem0.mjs';
 import { QdrantClient } from '@qdrant/js-client-rest';
 import { searchConfig, umGetAll, wrapMem0Read } from '../lib/mem0-read.mjs';
 import { umAdd } from '../lib/add.mjs';

@@ -60,7 +60,7 @@ test('embed sends batchEmbedContents to the v1beta endpoint', async (t) => {
 });
 
 test("mem0's Google embedder, built from embedderConfig, uses the v1beta endpoint too", async (t) => {
-  const { Memory } = await import('mem0ai/oss');
+  const { Memory } = await import('../../lib/mem0.mjs');
   const geminiUrls = stubFetch(t);
   const mem = new Memory({ embedder: google.embedderConfig(env), llm: google.factsLlmConfig(env) });
   assert.equal(typeof mem.embedder?.embed, 'function', 'mem0 Memory no longer exposes embedder.embed — update this test');

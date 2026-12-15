@@ -20,7 +20,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Memory } from 'mem0ai/oss';
+import { Memory } from '../lib/mem0.mjs';
 import { QdrantClient } from '@qdrant/js-client-rest';
 import { writeStamp, readStamp } from '../lib/embedding-stamp.mjs';
 import { getEmbedderConfig } from '../lib/embed.mjs';

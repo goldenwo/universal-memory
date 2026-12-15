@@ -60,7 +60,7 @@ async function connectQdrant() {
 }
 
 async function makeMemory(host, port, collectionName) {
-  const { Memory } = await import('mem0ai/oss');
+  const { Memory } = await import('../lib/mem0.mjs');
   const { getEmbedderConfig } = await import('../lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../lib/facts.mjs');
   return new Memory({
