@@ -104,7 +104,7 @@ get_count() {
 # 1/5 health check + baseline count
 echo "[smoke] 1/5 health + baseline"
 HEALTH=$(curl -sf "$ENDPOINT/health")
-echo "$HEALTH" | grep -q '"ok":true' || {
+grep -q '"ok":true' <<<"$HEALTH" || {
 	echo "FAIL: /health did not return ok:true — got $HEALTH"
 	exit 1
 }
@@ -159,12 +159,14 @@ if [ -z "$METRICS" ]; then
 	echo "      (loopback-only mode? endpoint=$ENDPOINT — non-loopback callers get 404)"
 	exit 1
 fi
-echo "$METRICS" | grep -q '^# HELP um_http_requests_total' || {
+# Here-strings, not `echo "$x" | grep -q`: grep -q leaves at the first match, and an echo
+# still writing then fails, which pipefail turns into "not found" (seen in CI 2026-12-15).
+grep -q '^# HELP um_http_requests_total' <<<"$METRICS" || {
 	echo "FAIL: /metrics did not return expected um_http_requests_total HELP line"
 	echo "Got: $(echo "$METRICS" | head -5)"
 	exit 1
 }
-echo "$METRICS" | grep -q '^# TYPE um_http_request_duration_seconds histogram' || {
+grep -q '^# TYPE um_http_request_duration_seconds histogram' <<<"$METRICS" || {
 	echo "FAIL: /metrics did not return expected histogram TYPE line"
 	exit 1
 }
@@ -317,7 +319,7 @@ g2_assert_metric() {
   #   - decimal part has [1-9]:  [0-9]*\.[0-9]*[1-9][0-9]*
   # Plus optional scientific exponent. Matches: 5, 50, 5.3, 0.5, 0.000036,
   # 6.2e-7, 5e+10. Rejects: 0, 0.0, 0.000.
-  echo "$lines" | grep -qE '\} ([0-9]*[1-9][0-9]*(\.[0-9]+)?|[0-9]*\.[0-9]*[1-9][0-9]*)([eE][-+]?[0-9]+)?' || {
+  grep -qE '\} ([0-9]*[1-9][0-9]*(\.[0-9]+)?|[0-9]*\.[0-9]*[1-9][0-9]*)([eE][-+]?[0-9]+)?' <<<"$lines" || {
     echo "FAIL: $label metric did not fire (metric=$metric_name, required-labels=$*)"
     echo "[smoke]     g2_metrics body length: ${#g2_metrics} chars"
     echo "[smoke]     ALL um_provider_* data lines:"
@@ -338,7 +340,7 @@ g2_assert_metric 'um_provider_cost_usd_total' "facts cost_usd" 'surface="facts"'
 
 # Negative assertion: model="undefined" must NOT appear (catches ctx.model
 # fallback chain misconfig — would emit cardinality-bombing label).
-echo "$g2_metrics" | grep -qE 'um_provider_tokens_total\{[^}]*model="undefined"' && {
+grep -qE 'um_provider_tokens_total\{[^}]*model="undefined"' <<<"$g2_metrics" && {
   echo "FAIL: metric label model=undefined leaked — fallback chain misconfigured"
   exit 1
 }
@@ -350,7 +352,7 @@ if [ "$NUM_ADDED" -gt 0 ]; then
 	for id in $IDS; do
 		FOUND=0
 		for i in $(seq 1 15); do
-			if curl -sf "$ENDPOINT/api/list" | grep -q "\"$id\""; then
+			if grep -q "\"$id\"" < <(curl -sf "$ENDPOINT/api/list"); then
 				FOUND=1
 				break
 			fi
@@ -434,7 +436,7 @@ if [ -z "$B_CODE" ] || [ "$B_CODE" -lt 400 ]; then
     echo "  body: $B_JSON"
     exit 1
 fi
-if ! printf '%s' "$B_JSON" | grep -qi reserved; then
+if ! grep -qi reserved <<<"$B_JSON"; then
     echo "FAIL Case B: HTTP ${B_CODE} but body does not mention 'reserved' — guard may not have fired"
     echo "  body: $B_JSON"
     exit 1
@@ -1652,7 +1654,7 @@ if [ "${UM_SMOKE_DEDUP_ON:-}" = "1" ]; then
 	# in the result event when L1 (or L2) catches; dedupCount appears in the
 	# qdrant payload after merge (not in the response envelope, but kept here
 	# as a fallback in case the response shape evolves to surface it).
-	if ! echo "$d1_resp2" | grep -qE 'DEDUP_MERGED|dedupCount'; then
+	if ! grep -qE 'DEDUP_MERGED|dedupCount' <<<"$d1_resp2"; then
 		echo "[smoke] D1 S2 FAIL: second identical write did not appear to merge" >&2
 		_um_smoke_auth_cleanup
 		exit 1
@@ -1768,7 +1770,7 @@ if [ "${UM_SMOKE_REMEMBER_ON:-}" = "1" ]; then
 		local _resp
 		_resp=$(UM_SERVER_URL="$ENDPOINT" UM_AUTH_TOKEN="${UM_AUTH_TOKEN:-}" \
 			bash "$_um_remember_helper" remember --text "$_um_remember_text" 2>&1 || true)
-		if echo "$_resp" | grep -q "not saved to universal-memory"; then
+		if grep -q "not saved to universal-memory" <<<"$_resp"; then
 			echo "[smoke]     ($1: transport failure — likely upstream latency > the helper's 10s timeout; one retry in 5s)" >&2
 			sleep 5
 			_resp=$(UM_SERVER_URL="$ENDPOINT" UM_AUTH_TOKEN="${UM_AUTH_TOKEN:-}" \
@@ -1784,7 +1786,7 @@ if [ "${UM_SMOKE_REMEMBER_ON:-}" = "1" ]; then
 	b2_resp2=$(_um_remember_invoke write2)
 	echo "[smoke]     write1: $b2_resp1"
 	echo "[smoke]     write2: $b2_resp2"
-	if ! echo "$b2_resp2" | grep -q "dedup match"; then
+	if ! grep -q "dedup match" <<<"$b2_resp2"; then
 		echo "[smoke] B2 S3 FAIL: second identical /remember did not surface dedup match" >&2
 		_um_smoke_auth_cleanup
 		exit 1
@@ -1881,7 +1883,7 @@ if [ "${UM_SMOKE_D2_ON:-}" = "1" ]; then
 	# isolation is proven structurally by (b) + the read-side exclusion.
 	# Substring grep on the raw response, same robustness rationale as S2.
 	for _d2_pair in "work:$d2_resp_work" "personal:$d2_resp_personal"; do
-		if printf '%s' "${_d2_pair#*:}" | grep -qE 'DEDUP_MERGED|dedupCount'; then
+		if grep -qE 'DEDUP_MERGED|dedupCount' <<<"${_d2_pair#*:}"; then
 			echo "[smoke] D2 S4 FAIL: lane=${_d2_pair%%:*} write reported a dedup merge — its (empty) lane partition did not isolate it; lane is not entering the uuidv5 seed / dedup must-filter (spec §4.7 regressed)" >&2
 			_um_smoke_auth_cleanup
 			exit 1
@@ -3555,7 +3557,7 @@ else
 	if [ -n "$UM_CONTAINER" ]; then
 		echo "[smoke]     T24 DE5 boot-smoke: asserting guard mock-skip log present"
 		BOOT_LOGS=$(docker logs "$UM_CONTAINER" 2>&1 || true)
-		if echo "$BOOT_LOGS" | grep -q 'EMBEDDING_STAMP_MOCK_SKIP'; then
+		if grep -q 'EMBEDDING_STAMP_MOCK_SKIP' <<<"$BOOT_LOGS"; then
 			echo "[smoke]     T24 OK: boot guard ran and emitted mock-skip (UM_TEST_MOCK_SDK=1 path verified)"
 		else
 			# Soft warning — the full stamp roundtrip (writeStamp→readStamp) is
