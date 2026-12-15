@@ -175,8 +175,9 @@ capture and recall logic is the one the other hosts run. What differs:
 Copilot prefers `.github/plugin/plugin.json` to this folder's other manifests, and that
 manifest names `hooks/copilot-hooks.json`, so Copilot never runs `hooks/hooks.json`. The hooks
 field stays out of `.claude-plugin/plugin.json`: Codex reads that manifest and would use the
-field in place of `hooks/hooks.json`. Tested on the Copilot CLI 1.0.83 and 1.0.121 on Windows; macOS,
-Linux and VS Code's agent mode are untested.
+field in place of `hooks/hooks.json`. Tested on the Copilot CLI 1.0.83 and 1.0.121 on Windows, and
+in one agent chat in VS Code 1.150.0 on Windows, which ran only these Copilot hooks. macOS and
+Linux are untested.
 
 | Copilot event | Script | What it does |
 |---|---|---|
