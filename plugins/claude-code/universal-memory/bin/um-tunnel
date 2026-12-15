@@ -231,8 +231,8 @@ detect_write_mode() {
       ${auth_args[@]+"${auth_args[@]}"} \
       -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
       2>/dev/null) || resp=""
-    if printf '%s' "$resp" | grep -q '"tools"'; then
-      if printf '%s' "$resp" | grep -Eq '"name"[[:space:]]*:[[:space:]]*"memory_capture"'; then
+    if grep -q '"tools"' <<<"$resp"; then
+      if grep -Eq '"name"[[:space:]]*:[[:space:]]*"memory_capture"' <<<"$resp"; then
         printf 'true live-server'
       else
         printf 'false live-server'

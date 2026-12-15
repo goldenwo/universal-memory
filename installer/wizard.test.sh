@@ -31,14 +31,14 @@ mktemp_in() { TMPDIR="$1" mktemp -d; }
 # Input: 1 (component menu) + blank (vault default) + 4 (skip provider menu) + Y (proceed)
 T1=$(mktemp_in "$TMPROOT")
 OUT=$(printf '1\n\n4\nY\n' | HOME="$T1" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "delegate: server/install.sh"; then pass "T1: wizard option 1 → server delegate fires"
+if grep -q "delegate: server/install.sh" <<<"$OUT"; then pass "T1: wizard option 1 → server delegate fires"
 else fail "T1: wizard option 1 did not trigger server install; out: $(echo "$OUT" | head -20)"; fi
 
 # T2: Wizard option 3 (CLI-only) + custom server URL
 # Input: 3 (component menu) + URL + blank (vault) + 4 (skip provider menu) + Y (proceed)
 T2=$(mktemp_in "$TMPROOT")
 OUT=$(printf '3\nhttp://pi.local:6335\n\n4\nY\n' | HOME="$T2" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "delegate: installer/install-cli.sh"; then pass "T2: wizard option 3 → cli delegate fires"
+if grep -q "delegate: installer/install-cli.sh" <<<"$OUT"; then pass "T2: wizard option 3 → cli delegate fires"
 else fail "T2: wizard option 3 did not trigger cli install; out: $(echo "$OUT" | head -20)"; fi
 
 # T3: Invalid menu choices retry before succeeding (anchored to dispatcher pre-menu)
@@ -59,24 +59,24 @@ else fail "T3: expected ≥2 'Invalid choice' messages before 'Provider setup:',
 # Input: 2 (component menu) + blank (vault) + 4 (skip provider) + Y (proceed)
 T4=$(mktemp_in "$TMPROOT")
 OUT=$(printf '2\n\n4\nY\n' | HOME="$T4" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "delegate: installer/install-plugin-cc.sh"; then pass "T4: wizard option 2 → plugin-cc delegate fires"
+if grep -q "delegate: installer/install-plugin-cc.sh" <<<"$OUT"; then pass "T4: wizard option 2 → plugin-cc delegate fires"
 else fail "T4: wizard option 2 did not trigger plugin-cc install; out: $(echo "$OUT" | head -20)"; fi
 
 # T5: Wizard option 4 (Server only)
 # Input: 4 (component menu) + blank (vault) + 4 (skip provider) + Y (proceed)
 T5=$(mktemp_in "$TMPROOT")
 OUT=$(printf '4\n\n4\nY\n' | HOME="$T5" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "delegate: server/install.sh"; then pass "T5: wizard option 4 → server delegate fires"
+if grep -q "delegate: server/install.sh" <<<"$OUT"; then pass "T5: wizard option 4 → server delegate fires"
 else fail "T5: wizard option 4 did not trigger server install; out: $(echo "$OUT" | head -20)"; fi
 
 # T6: Wizard option 5 (Custom) — server + cli, decline plugins
 # Input: 5 (component menu) + Y (server) + n (cc) + n (codex) + n (antigravity) + n (copilot) + Y (cli) + blank (vault) + 4 (skip provider) + Y (proceed)
 T6=$(mktemp_in "$TMPROOT")
 OUT=$(printf '5\nY\nn\nn\nn\nn\nY\n\n4\nY\n' | HOME="$T6" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "delegate: server/install.sh" && echo "$OUT" | grep -q "delegate: installer/install-cli.sh"; then
+if grep -q "delegate: server/install.sh" <<<"$OUT" && grep -q "delegate: installer/install-cli.sh" <<<"$OUT"; then
   pass "T6: custom → server + cli both fire"
 else fail "T6: custom did not fire both delegates; out: $(echo "$OUT" | head -25)"; fi
-if ! echo "$OUT" | grep -q "install-plugin-antigravity.sh"; then pass "T6: custom → a declined Antigravity plugin is not installed"
+if ! grep -q "install-plugin-antigravity.sh" <<<"$OUT"; then pass "T6: custom → a declined Antigravity plugin is not installed"
 else fail "T6: Antigravity delegated after 'n'; out: $(echo "$OUT" | head -25)"; fi
 
 # T6b: Custom — accept only the Antigravity plugin (#410). HOME holds its data
@@ -85,14 +85,14 @@ else fail "T6: Antigravity delegated after 'n'; out: $(echo "$OUT" | head -25)";
 T6B=$(mktemp_in "$TMPROOT")
 mkdir -p "$T6B/.gemini/antigravity-cli"
 OUT=$(printf '5\nn\nn\nn\nY\nn\nn\n\n4\nY\n' | HOME="$T6B" LOCALAPPDATA="$T6B/localappdata" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "delegate: installer/install-plugin-antigravity.sh"; then pass "T6b: custom → Antigravity plugin delegate fires"
+if grep -q "delegate: installer/install-plugin-antigravity.sh" <<<"$OUT"; then pass "T6b: custom → Antigravity plugin delegate fires"
 else fail "T6b: custom did not fire the Antigravity delegate; out: $(echo "$OUT" | head -25)"; fi
-if echo "$OUT" | grep -q "  - Antigravity plugin"; then pass "T6b: the summary lists the Antigravity plugin"
+if grep -q "  - Antigravity plugin" <<<"$OUT"; then pass "T6b: the summary lists the Antigravity plugin"
 else fail "T6b: summary line missing; out: $(echo "$OUT" | head -25)"; fi
 # This suite does not hide the machine's PATH, so either detection line is right.
-if echo "$OUT" | grep -q "✓ Antigravity (agy CLI)\|✓ ~/.gemini/antigravity-cli (Antigravity"; then pass "T6b: the wizard reports Antigravity detected"
+if grep -q "✓ Antigravity (agy CLI)\|✓ ~/.gemini/antigravity-cli (Antigravity" <<<"$OUT"; then pass "T6b: the wizard reports Antigravity detected"
 else fail "T6b: detection line missing; out: $(echo "$OUT" | head -25)"; fi
-if ! echo "$OUT" | grep -q "install-plugin-copilot.sh"; then pass "T6b: the declined Copilot plugin is not installed"
+if ! grep -q "install-plugin-copilot.sh" <<<"$OUT"; then pass "T6b: the declined Copilot plugin is not installed"
 else fail "T6b: Copilot delegated after 'n'"; fi
 
 # T6c: Custom — accept only the GitHub Copilot plugin (#410). HOME holds
@@ -101,28 +101,28 @@ else fail "T6b: Copilot delegated after 'n'"; fi
 T6C=$(mktemp_in "$TMPROOT")
 mkdir -p "$T6C/.copilot"
 OUT=$(printf '5\nn\nn\nn\nn\nY\nn\n\n4\nY\n' | HOME="$T6C" LOCALAPPDATA="$T6C/localappdata" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "T6c: custom → Copilot plugin delegate fires"
+if grep -q "delegate: installer/install-plugin-copilot.sh" <<<"$OUT"; then pass "T6c: custom → Copilot plugin delegate fires"
 else fail "T6c: custom did not fire the Copilot delegate; out: $(echo "$OUT" | head -25)"; fi
-if echo "$OUT" | grep -q "  - GitHub Copilot plugin"; then pass "T6c: the summary lists the Copilot plugin"
+if grep -q "  - GitHub Copilot plugin" <<<"$OUT"; then pass "T6c: the summary lists the Copilot plugin"
 else fail "T6c: summary line missing; out: $(echo "$OUT" | head -25)"; fi
-if ! echo "$OUT" | grep -q "install-plugin-antigravity.sh"; then pass "T6c: the declined Antigravity plugin is not installed"
+if ! grep -q "install-plugin-antigravity.sh" <<<"$OUT"; then pass "T6c: the declined Antigravity plugin is not installed"
 else fail "T6c: Antigravity delegated after 'n'"; fi
 # This suite does not hide the machine's PATH, so either detection line is right.
-if echo "$OUT" | grep -q "✓ GitHub Copilot (copilot CLI)\|✓ ~/.copilot (GitHub Copilot"; then pass "T6c: the wizard reports Copilot detected"
+if grep -q "✓ GitHub Copilot (copilot CLI)\|✓ ~/.copilot (GitHub Copilot" <<<"$OUT"; then pass "T6c: the wizard reports Copilot detected"
 else fail "T6c: detection line missing; out: $(echo "$OUT" | head -25)"; fi
 
 # T7: Decline proceed — should abort with "Aborted."
 # Input: 1 (component menu) + blank (vault) + 4 (skip provider) + n (decline proceed)
 T7=$(mktemp_in "$TMPROOT")
 OUT=$(printf '1\n\n4\nn\n' | HOME="$T7" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "Aborted"; then pass "T7: decline proceed aborts cleanly"
+if grep -q "Aborted" <<<"$OUT"; then pass "T7: decline proceed aborts cleanly"
 else fail "T7: expected 'Aborted.' in output; out: $(echo "$OUT" | head -20)"; fi
 
 # T8: --interactive with pre-seeded --cli flag — wizard still runs
 # (--interactive forces wizard regardless of other component flags)
 T8=$(mktemp_in "$TMPROOT")
 OUT=$(printf '1\n\n4\nY\n' | HOME="$T8" UM_DRY_RUN=1 bash "$INSTALL" --interactive --cli --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "universal-memory v[0-9.]* installer"; then pass "T8: --interactive + --cli still runs wizard"
+if grep -q "universal-memory v[0-9.]* installer" <<<"$OUT"; then pass "T8: --interactive + --cli still runs wizard"
 else fail "T8: wizard didn't run with --interactive --cli; out: $(echo "$OUT" | head -15)"; fi
 
 # T9: Wizard header shows the checkout's version (server/package.json), not a
@@ -130,25 +130,25 @@ else fail "T8: wizard didn't run with --interactive --cli; out: $(echo "$OUT" | 
 T9=$(mktemp_in "$TMPROOT")
 T9_WANT=$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' "$SCRIPT_DIR/../server/package.json" | head -1)
 OUT=$(printf '4\n\n4\nY\n' | HOME="$T9" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if [ -n "$T9_WANT" ] && echo "$OUT" | grep -qF "universal-memory v$T9_WANT installer"; then pass "T9: wizard header shows v$T9_WANT"
+if [ -n "$T9_WANT" ] && grep -qF "universal-memory v$T9_WANT installer" <<<"$OUT"; then pass "T9: wizard header shows v$T9_WANT"
 else fail "T9: v$T9_WANT not found in wizard header; out: $(echo "$OUT" | head -5)"; fi
 
 # T10: wizard_detect_env prints environment detection block
 T10=$(mktemp_in "$TMPROOT")
 OUT=$(printf '4\n\n4\nY\n' | HOME="$T10" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "Detected environment"; then pass "T10: wizard shows 'Detected environment' block"
+if grep -q "Detected environment" <<<"$OUT"; then pass "T10: wizard shows 'Detected environment' block"
 else fail "T10: 'Detected environment' not found; out: $(echo "$OUT" | head -10)"; fi
 
 # T11: wizard_summarize shows "About to install:" before execution
 T11=$(mktemp_in "$TMPROOT")
 OUT=$(printf '4\n\n4\nY\n' | HOME="$T11" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "About to install:"; then pass "T11: wizard shows 'About to install:' summary"
+if grep -q "About to install:" <<<"$OUT"; then pass "T11: wizard shows 'About to install:' summary"
 else fail "T11: 'About to install:' not found in output; out: $(echo "$OUT" | head -20)"; fi
 
 # T12: option 3 custom server URL appears in summary
 T12=$(mktemp_in "$TMPROOT")
 OUT=$(printf '3\nhttp://pi.local:6335\n\n4\nY\n' | HOME="$T12" UM_DRY_RUN=1 bash "$INSTALL" --interactive --dry-run 2>&1 || true)
-if echo "$OUT" | grep -q "pi.local:6335"; then pass "T12: custom server URL appears in wizard summary"
+if grep -q "pi.local:6335" <<<"$OUT"; then pass "T12: custom server URL appears in wizard summary"
 else fail "T12: custom server URL not found in summary; out: $(echo "$OUT" | head -20)"; fi
 
 # ─── F1: wizard_select unit tests ─────────────────────────────────────────────

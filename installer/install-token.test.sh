@@ -355,12 +355,12 @@ assert_exit_zero_or_tail "$T3C_EXIT" "T3c: install exits 0" "$T3C_OUT"
 assert_eq "T3c: the .env token stays in .env" \
   "$(grep -E '^UM_AUTH_TOKEN=' "$T3C_ENV_FILE" | tail -1 | cut -d= -f2-)" "$T3C_NEW"
 assert_eq "T3c: the mirror keeps the .env token" "$(cat "$T3C_HOME/.um/auth-token")" "$T3C_NEW"
-if printf '%s\n' "$T3C_OUT" | grep -q "UM_AUTH_TOKEN in this shell differs from"; then
+if grep -q "UM_AUTH_TOKEN in this shell differs from" <<<"$T3C_OUT"; then
   pass "T3c: the differing export is reported"
 else
   fail_test "T3c: the differing export is reported" "output: $(printf '%s\n' "$T3C_OUT" | grep -i token)"
 fi
-if printf '%s\n' "$T3C_OUT" | grep -qF "$T3C_OLD"; then
+if grep -qF "$T3C_OLD" <<<"$T3C_OUT"; then
   fail_test "T3c: the report does not print a token" "output carries the exported token"
 else
   pass "T3c: the report does not print a token"
@@ -548,7 +548,7 @@ echo "=== T6: post-install delta summary is gated on UM_WAS_EXISTING_INSTALL ===
 
 # T6a: fresh-install output from T1 run — must NOT contain the delta block.
 # (T1 started with no .env, so UM_WAS_EXISTING_INSTALL=0 → summary suppressed.)
-if printf '%s\n' "$T1_OUT" | grep -q 'v0.5 → v0.6 changes applied'; then
+if grep -q 'v0.5 → v0.6 changes applied' <<<"$T1_OUT"; then
   fail_test "T6a: fresh-install suppresses delta summary" \
     "fresh T1 output should NOT print 'v0.5 → v0.6 changes applied' — got: $(printf '%s\n' "$T1_OUT" | grep -A1 'v0.5')"
 else
@@ -557,7 +557,7 @@ fi
 
 # T6b: T5's re-run output MUST include the delta summary, since T5 pre-seeded
 # an existing .env before running install.
-if printf '%s\n' "$T5_OUT" | grep -q 'v0.5 → v0.6 changes applied'; then
+if grep -q 'v0.5 → v0.6 changes applied' <<<"$T5_OUT"; then
   pass "T6b: re-run prints delta summary"
 else
   fail_test "T6b: re-run should print delta summary" \
@@ -607,7 +607,7 @@ T6C_OUT=$(env \
     bash "$T6C_STAGE/installer/install.sh" --server --yes 2>&1) || T6C_EXIT=$?
 assert_exit_zero_msg "$T6C_EXIT" "T6c: install with UM_QUIET=1 exits 0"
 
-if printf '%s\n' "$T6C_OUT" | grep -q 'v0.5 → v0.6 changes applied'; then
+if grep -q 'v0.5 → v0.6 changes applied' <<<"$T6C_OUT"; then
   fail_test "T6c: UM_QUIET=1 suppresses delta summary" "saw banner despite UM_QUIET=1"
 else
   pass "T6c: UM_QUIET=1 suppresses delta summary"
@@ -689,7 +689,7 @@ assert_eq "T7: a duplicated key keeps only its last line" "$(grep -cE '^UM_DUP='
 assert_eq "T7: a v0.6 key is written once, with its value" \
   "$(grep -E '^UM_RATE_LIMIT_RPM=' "$T7_ENV_FILE")" "UM_RATE_LIMIT_RPM=90"
 assert_eq "T7: a key the writer manages is written once" "$(grep -cE '^MEM0_USER_ID=' "$T7_ENV_FILE")" "1"
-if printf '%s\n' "$T7_BODY" | grep -qF '# a hand-written comment'; then
+if grep -qF '# a hand-written comment' <<<"$T7_BODY"; then
   fail_test "T7: comments are not carried" "found the seeded comment"
 else
   pass "T7: comments are not carried"
@@ -697,12 +697,12 @@ fi
 # A quoted value spanning lines is named, not carried: its first line alone is an
 # unclosed quote, and compose would refuse the whole file.
 assert_eq "T7: a multi-line quoted value is not carried" "$(grep -cE '^UM_MULTI=' "$T7_ENV_FILE")" "0"
-if printf '%s\n' "$T7_OUT" | grep -q 'Not carried over.*UM_MULTI'; then
+if grep -q 'Not carried over.*UM_MULTI' <<<"$T7_OUT"; then
   pass "T7: the multi-line value is named for a hand copy"
 else
   fail_test "T7: the multi-line value is named for a hand copy" "output: $(printf '%s\n' "$T7_OUT" | grep -i 'carried')"
 fi
-if printf '%s\n' "$T7_OUT" | grep -q 'kept 6 settings'; then
+if grep -q 'kept 6 settings' <<<"$T7_OUT"; then
   pass "T7: the kept keys are reported"
 else
   fail_test "T7: the kept keys are reported" "output: $(printf '%s\n' "$T7_OUT" | grep -i 'kept\|preserv')"

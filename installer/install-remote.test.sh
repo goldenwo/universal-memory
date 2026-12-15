@@ -94,39 +94,39 @@ if [ "$VERIFY_RC" -eq 0 ]; then pass "UT-2xx: probe 201 → rc 0"; else fail "UT
 
 run_verify 000 400
 if [ "$VERIFY_RC" -ne 0 ]; then pass "UT-unreachable: health 000 → non-zero"; else fail "UT-unreachable: rc 0"; fi
-if echo "$VERIFY_OUT" | grep -qi "unreachable"; then pass "UT-unreachable: message names unreachable"; else fail "UT-unreachable: no message (out: $VERIFY_OUT)"; fi
+if grep -qi "unreachable" <<<"$VERIFY_OUT"; then pass "UT-unreachable: message names unreachable"; else fail "UT-unreachable: no message (out: $VERIFY_OUT)"; fi
 
 run_verify 500 400
 if [ "$VERIFY_RC" -ne 0 ]; then pass "UT-unhealthy: /health 500 → non-zero"; else fail "UT-unhealthy: rc 0"; fi
-if echo "$VERIFY_OUT" | grep -q "/health"; then pass "UT-unhealthy: message names /health"; else fail "UT-unhealthy: no /health in message (out: $VERIFY_OUT)"; fi
+if grep -q "/health" <<<"$VERIFY_OUT"; then pass "UT-unhealthy: message names /health"; else fail "UT-unhealthy: no /health in message (out: $VERIFY_OUT)"; fi
 
 run_verify 200 403
 if [ "$VERIFY_RC" -ne 0 ]; then pass "UT-403: non-zero"; else fail "UT-403: rc 0"; fi
-if echo "$VERIFY_OUT" | grep -q "UM_MCP_WRITE_ENABLED"; then pass "UT-403: message names UM_MCP_WRITE_ENABLED"; else fail "UT-403: flag not named (out: $VERIFY_OUT)"; fi
+if grep -q "UM_MCP_WRITE_ENABLED" <<<"$VERIFY_OUT"; then pass "UT-403: message names UM_MCP_WRITE_ENABLED"; else fail "UT-403: flag not named (out: $VERIFY_OUT)"; fi
 
 run_verify 200 401 sometoken
 if [ "$VERIFY_RC" -ne 0 ]; then pass "UT-401: non-zero"; else fail "UT-401: rc 0"; fi
-if echo "$VERIFY_OUT" | grep -qi "token"; then pass "UT-401: message names the token"; else fail "UT-401: token not named (out: $VERIFY_OUT)"; fi
+if grep -qi "token" <<<"$VERIFY_OUT"; then pass "UT-401: message names the token"; else fail "UT-401: token not named (out: $VERIFY_OUT)"; fi
 
 run_verify 200 404
 if [ "$VERIFY_RC" -ne 0 ]; then pass "UT-404: non-zero"; else fail "UT-404: rc 0"; fi
-if echo "$VERIFY_OUT" | grep -qi "too old" && echo "$VERIFY_OUT" | grep -qi "upgrade"; then pass "UT-404: server-too-old upgrade message"; else fail "UT-404: wrong message (out: $VERIFY_OUT)"; fi
+if grep -qi "too old" <<<"$VERIFY_OUT" && grep -qi "upgrade" <<<"$VERIFY_OUT"; then pass "UT-404: server-too-old upgrade message"; else fail "UT-404: wrong message (out: $VERIFY_OUT)"; fi
 
 run_verify 200 429
 if [ "$VERIFY_RC" -ne 0 ]; then pass "UT-429: non-zero"; else fail "UT-429: rc 0"; fi
-if echo "$VERIFY_OUT" | grep -qi "rate"; then pass "UT-429: transient rate-limit message"; else fail "UT-429: wrong message (out: $VERIFY_OUT)"; fi
+if grep -qi "rate" <<<"$VERIFY_OUT"; then pass "UT-429: transient rate-limit message"; else fail "UT-429: wrong message (out: $VERIFY_OUT)"; fi
 
 run_verify 200 500
 if [ "$VERIFY_RC" -ne 0 ]; then pass "UT-5xx: non-zero"; else fail "UT-5xx: rc 0"; fi
-if echo "$VERIFY_OUT" | grep -qi "mount" && echo "$VERIFY_OUT" | grep -qi "logs"; then pass "UT-5xx: mount/logs message"; else fail "UT-5xx: wrong message (out: $VERIFY_OUT)"; fi
+if grep -qi "mount" <<<"$VERIFY_OUT" && grep -qi "logs" <<<"$VERIFY_OUT"; then pass "UT-5xx: mount/logs message"; else fail "UT-5xx: wrong message (out: $VERIFY_OUT)"; fi
 
 run_verify 200 000
 if [ "$VERIFY_RC" -ne 0 ]; then pass "UT-probe-000: probe transport failure → non-zero"; else fail "UT-probe-000: rc 0"; fi
 
 run_verify 200 301
 if [ "$VERIFY_RC" -eq 7 ]; then pass "UT-3xx: probe 301 → rc 7 (distinct redirect rc)"; else fail "UT-3xx: rc $VERIFY_RC (out: $VERIFY_OUT)"; fi
-if echo "$VERIFY_OUT" | grep -qi "redirect"; then pass "UT-3xx: message names the redirect"; else fail "UT-3xx: redirect not named (out: $VERIFY_OUT)"; fi
-if echo "$VERIFY_OUT" | grep -qi "final URL"; then pass "UT-3xx: message says configure the final URL"; else fail "UT-3xx: final-URL hint missing (out: $VERIFY_OUT)"; fi
+if grep -qi "redirect" <<<"$VERIFY_OUT"; then pass "UT-3xx: message names the redirect"; else fail "UT-3xx: redirect not named (out: $VERIFY_OUT)"; fi
+if grep -qi "final URL" <<<"$VERIFY_OUT"; then pass "UT-3xx: message says configure the final URL"; else fail "UT-3xx: final-URL hint missing (out: $VERIFY_OUT)"; fi
 
 # ─── Integration harness for install.sh --remote ─────────────────────────────
 # run_remote <tmpdir> [env VAR=... ...] -- <installer args...>
@@ -165,7 +165,7 @@ echo "=== RT1: --remote against dead endpoint → actionable message, non-zero, 
 T=$(mktemp -d)
 run_remote "$T" UM_TEST_HEALTH_CODE=000 -- --remote http://dead:6335 --yes
 if [ "$RT_RC" -ne 0 ]; then pass "RT1: non-zero exit"; else fail "RT1: expected non-zero (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -qi "unreachable"; then pass "RT1: unreachable message printed"; else fail "RT1: no unreachable message (out: $RT_OUT)"; fi
+if grep -qi "unreachable" <<<"$RT_OUT"; then pass "RT1: unreachable message printed"; else fail "RT1: no unreachable message (out: $RT_OUT)"; fi
 no_config_written "$T/home" "RT1"
 rm -rf "$T"
 
@@ -175,7 +175,7 @@ echo "=== RT2: writes-disabled server → UM_MCP_WRITE_ENABLED message, non-zero
 T=$(mktemp -d)
 run_remote "$T" UM_TEST_PROBE_CODE=403 -- --remote http://pi:6337 --yes
 if [ "$RT_RC" -ne 0 ]; then pass "RT2: non-zero exit"; else fail "RT2: expected non-zero (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -q "UM_MCP_WRITE_ENABLED"; then pass "RT2: writes-disabled message names the flag"; else fail "RT2: flag not named (out: $RT_OUT)"; fi
+if grep -q "UM_MCP_WRITE_ENABLED" <<<"$RT_OUT"; then pass "RT2: writes-disabled message names the flag"; else fail "RT2: flag not named (out: $RT_OUT)"; fi
 no_config_written "$T/home" "RT2"
 rm -rf "$T"
 
@@ -185,8 +185,8 @@ echo "=== RT3: server-too-old (404 probe) → upgrade message, non-zero, no conf
 T=$(mktemp -d)
 run_remote "$T" UM_TEST_PROBE_CODE=404 -- --remote http://pi:6337 --yes
 if [ "$RT_RC" -ne 0 ]; then pass "RT3: non-zero exit"; else fail "RT3: expected non-zero (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -qi "too old" && echo "$RT_OUT" | grep -qi "upgrade"; then pass "RT3: distinct upgrade message"; else fail "RT3: wrong message (out: $RT_OUT)"; fi
-if ! echo "$RT_OUT" | grep -q "UM_MCP_WRITE_ENABLED"; then pass "RT3: NOT conflated with writes-disabled"; else fail "RT3: conflated with 403 branch (out: $RT_OUT)"; fi
+if grep -qi "too old" <<<"$RT_OUT" && grep -qi "upgrade" <<<"$RT_OUT"; then pass "RT3: distinct upgrade message"; else fail "RT3: wrong message (out: $RT_OUT)"; fi
+if ! grep -q "UM_MCP_WRITE_ENABLED" <<<"$RT_OUT"; then pass "RT3: NOT conflated with writes-disabled"; else fail "RT3: conflated with 403 branch (out: $RT_OUT)"; fi
 no_config_written "$T/home" "RT3"
 rm -rf "$T"
 
@@ -214,13 +214,13 @@ mkdir -p "$T/home/.um/vault/myproj/captures"
 echo "orphan raw capture" > "$T/home/.um/vault/myproj/captures/2026-07-17-raw.md"
 run_remote "$T" UM_AUTH_TOKEN=tok -- --remote http://pi:6337 --yes
 if [ "$RT_RC" -eq 0 ]; then pass "RT5: exit 0 (warning does not block)"; else fail "RT5: exit $RT_RC (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -qi "captures" && echo "$RT_OUT" | grep -qi "checkpoint"; then pass "RT5: repoint warning printed"; else fail "RT5: no repoint warning (out: $RT_OUT)"; fi
+if grep -qi "captures" <<<"$RT_OUT" && grep -qi "checkpoint" <<<"$RT_OUT"; then pass "RT5: repoint warning printed"; else fail "RT5: no repoint warning (out: $RT_OUT)"; fi
 rm -rf "$T"
 
 # RT5b: no orphans ⇒ no repoint warning noise
 T=$(mktemp -d)
 run_remote "$T" -- --remote http://pi:6337 --yes
-if ! echo "$RT_OUT" | grep -qi "strand"; then pass "RT5b: no repoint warning without orphans"; else fail "RT5b: spurious repoint warning (out: $RT_OUT)"; fi
+if ! grep -qi "strand" <<<"$RT_OUT"; then pass "RT5b: no repoint warning without orphans"; else fail "RT5b: spurious repoint warning (out: $RT_OUT)"; fi
 rm -rf "$T"
 
 # RT5c: the vault is itself a link to a folder (a symlink, or a junction on
@@ -255,7 +255,7 @@ if grep -q "export UM_SERVER_URL='http://pi:6337'" "$T/home/.bashrc"; then pass 
 if ! grep -q "old-local" "$T/home/.bashrc"; then pass "RT6: old URL removed"; else fail "RT6: old URL still present"; fi
 if [ "$(grep -cF '# --- universal-memory (auto-added by install.sh) ---' "$T/home/.bashrc")" = "1" ]; then pass "RT6: exactly one marker block"; else fail "RT6: marker block duplicated"; fi
 if grep -q "user content stays" "$T/home/.bashrc"; then pass "RT6: user content preserved"; else fail "RT6: user content lost"; fi
-if ! echo "$RT_OUT" | grep -qi "marker-block values"; then pass "RT6: no reset notice when block held no summarizer"; else fail "RT6: spurious reset notice (out: $RT_OUT)"; fi
+if ! grep -qi "marker-block values" <<<"$RT_OUT"; then pass "RT6: no reset notice when block held no summarizer"; else fail "RT6: spurious reset notice (out: $RT_OUT)"; fi
 rm -rf "$T"
 
 # ─── RT6b: marker block holds a summarizer the current env lacks ⇒ notice ────
@@ -276,12 +276,12 @@ export UM_SERVER_URL='http://old-local:6335'
 RC
 run_remote "$T" -- --remote http://pi:6337 --yes
 if [ "$RT_RC" -eq 0 ]; then pass "RT6b: exit 0 (notice does not block)"; else fail "RT6b: exit $RT_RC (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -qi "marker-block values" && echo "$RT_OUT" | grep -qi "re-run the full installer"; then
+if grep -qi "marker-block values" <<<"$RT_OUT" && grep -qi "re-run the full installer" <<<"$RT_OUT"; then
   pass "RT6b: reset notice printed"
 else
   fail "RT6b: no reset notice (out: $RT_OUT)"
 fi
-if ! echo "$RT_OUT" | grep -q "UM_OPENAI_API_KEY"; then pass "RT6b: notice does not offer the key back"; else fail "RT6b: output still names UM_OPENAI_API_KEY (out: $RT_OUT)"; fi
+if ! grep -q "UM_OPENAI_API_KEY" <<<"$RT_OUT"; then pass "RT6b: notice does not offer the key back"; else fail "RT6b: output still names UM_OPENAI_API_KEY (out: $RT_OUT)"; fi
 if grep -q "export UM_SERVER_URL='http://pi:6337'" "$T/home/.bashrc"; then pass "RT6b: block still regenerated (notice-only, no behavior change)"; else fail "RT6b: block not updated"; fi
 if ! grep -q "UM_OPENAI_API_KEY" "$T/home/.bashrc" && ! grep -q "XXX-stored-key-not-in-env" "$T/home/.bashrc"; then
   pass "RT6b: old key line removed from the block"
@@ -311,7 +311,7 @@ if ! grep -q "UM_OPENAI_API_KEY" "$T/home/.bashrc" && ! grep -q "XXX-old-key-in-
 else
   fail "RT6c: old key still in profile ($(cat "$T/home/.bashrc"))"
 fi
-if ! echo "$RT_OUT" | grep -qi "marker-block values"; then pass "RT6c: no reset notice for the dropped key"; else fail "RT6c: spurious reset notice (out: $RT_OUT)"; fi
+if ! grep -qi "marker-block values" <<<"$RT_OUT"; then pass "RT6c: no reset notice for the dropped key"; else fail "RT6c: spurious reset notice (out: $RT_OUT)"; fi
 if grep -q "export UM_SERVER_URL='http://pi:6337'" "$T/home/.bashrc"; then pass "RT6c: block regenerated with the new URL"; else fail "RT6c: block not updated"; fi
 rm -rf "$T"
 
@@ -323,7 +323,7 @@ mkdir -p "$T/home"
 echo "export UM_SERVER_URL='http://old-local:6335'" > "$T/home/.bashrc"
 run_remote "$T" -- --remote http://pi:6337 --yes
 if [ "$RT_RC" -eq 0 ]; then pass "RT7: exit 0"; else fail "RT7: exit $RT_RC (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -qi "shadow"; then pass "RT7: shadowing warning printed"; else fail "RT7: no shadowing warning (out: $RT_OUT)"; fi
+if grep -qi "shadow" <<<"$RT_OUT"; then pass "RT7: shadowing warning printed"; else fail "RT7: no shadowing warning (out: $RT_OUT)"; fi
 if grep -q "old-local" "$T/home/.bashrc"; then pass "RT7: user's own export left untouched"; else fail "RT7: user export was modified"; fi
 rm -rf "$T"
 
@@ -342,7 +342,7 @@ echo "=== RT9: --remote --dry-run → prints intent, writes nothing ==="
 T=$(mktemp -d)
 run_remote "$T" -- --remote http://pi:6337 --dry-run --yes
 if [ "$RT_RC" -eq 0 ]; then pass "RT9: exit 0"; else fail "RT9: exit $RT_RC (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -qi "dry-run"; then pass "RT9: dry-run intent printed"; else fail "RT9: no dry-run intent (out: $RT_OUT)"; fi
+if grep -qi "dry-run" <<<"$RT_OUT"; then pass "RT9: dry-run intent printed"; else fail "RT9: no dry-run intent (out: $RT_OUT)"; fi
 no_config_written "$T/home" "RT9"
 rm -rf "$T"
 
@@ -352,7 +352,7 @@ echo "=== RT10: --remote, no URL, non-TTY → error names --remote/--server-url 
 T=$(mktemp -d)
 run_remote "$T" -- --remote --yes
 if [ "$RT_RC" -ne 0 ]; then pass "RT10: non-zero exit"; else fail "RT10: expected non-zero (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -q -- "--server-url"; then pass "RT10: error names the flag"; else fail "RT10: flag not named (out: $RT_OUT)"; fi
+if grep -q -- "--server-url" <<<"$RT_OUT"; then pass "RT10: error names the flag"; else fail "RT10: flag not named (out: $RT_OUT)"; fi
 no_config_written "$T/home" "RT10"
 rm -rf "$T"
 
@@ -381,9 +381,9 @@ T=$(mktemp -d)
 mkdir -p "$T/bin" "$T/home/.gemini/antigravity-cli"
 run_remote "$T" UM_DRY_RUN=1 LOCALAPPDATA="$T/localappdata" -- --remote http://pi:6337 --yes --plugin-antigravity
 if [ "$RT_RC" -eq 0 ]; then pass "RT12: exit 0"; else fail "RT12: exit $RT_RC (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -q "would: verify remote endpoint"; then pass "RT12: the remote flow ran first (a dry run, so it only says what it would do)"; else fail "RT12: the remote flow did not run (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -q "delegate: installer/install-plugin-antigravity.sh"; then pass "RT12: the Antigravity installer is delegated"; else fail "RT12: not delegated (out: $RT_OUT)"; fi
-if ! echo "$RT_OUT" | grep -q "delegate: server/install.sh"; then pass "RT12: no server install"; else fail "RT12: the server was delegated"; fi
+if grep -q "would: verify remote endpoint" <<<"$RT_OUT"; then pass "RT12: the remote flow ran first (a dry run, so it only says what it would do)"; else fail "RT12: the remote flow did not run (out: $RT_OUT)"; fi
+if grep -q "delegate: installer/install-plugin-antigravity.sh" <<<"$RT_OUT"; then pass "RT12: the Antigravity installer is delegated"; else fail "RT12: not delegated (out: $RT_OUT)"; fi
+if ! grep -q "delegate: server/install.sh" <<<"$RT_OUT"; then pass "RT12: no server install"; else fail "RT12: the server was delegated"; fi
 rm -rf "$T"
 
 # ─── RT13: --remote with the GitHub Copilot plugin flag goes on to the plugin ─
@@ -393,9 +393,9 @@ T=$(mktemp -d)
 mkdir -p "$T/bin" "$T/home/.copilot"
 run_remote "$T" UM_DRY_RUN=1 LOCALAPPDATA="$T/localappdata" -- --remote http://pi:6337 --yes --plugin-copilot
 if [ "$RT_RC" -eq 0 ]; then pass "RT13: exit 0"; else fail "RT13: exit $RT_RC (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -q "would: verify remote endpoint"; then pass "RT13: the remote flow ran first"; else fail "RT13: the remote flow did not run (out: $RT_OUT)"; fi
-if echo "$RT_OUT" | grep -q "delegate: installer/install-plugin-copilot.sh"; then pass "RT13: the Copilot installer is delegated"; else fail "RT13: not delegated (out: $RT_OUT)"; fi
-if ! echo "$RT_OUT" | grep -q "delegate: server/install.sh"; then pass "RT13: no server install"; else fail "RT13: the server was delegated"; fi
+if grep -q "would: verify remote endpoint" <<<"$RT_OUT"; then pass "RT13: the remote flow ran first"; else fail "RT13: the remote flow did not run (out: $RT_OUT)"; fi
+if grep -q "delegate: installer/install-plugin-copilot.sh" <<<"$RT_OUT"; then pass "RT13: the Copilot installer is delegated"; else fail "RT13: not delegated (out: $RT_OUT)"; fi
+if ! grep -q "delegate: server/install.sh" <<<"$RT_OUT"; then pass "RT13: no server install"; else fail "RT13: the server was delegated"; fi
 rm -rf "$T"
 
 # ─── Summary ─────────────────────────────────────────────────────────────────

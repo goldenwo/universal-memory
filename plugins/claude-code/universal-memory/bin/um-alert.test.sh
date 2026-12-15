@@ -103,7 +103,7 @@ if [ "$rc" -eq 0 ]; then
 else
   fail "T1-exit-0 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "OK"; then
+if grep -q "OK" <<<"$output"; then
   pass "T1-ok-message"
 else
   fail "T1-ok-message: $output"
@@ -119,7 +119,7 @@ if [ "$rc" -eq 0 ]; then
 else
   fail "T2-exit-0 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "claude-code-plugin"; then
+if grep -q "claude-code-plugin" <<<"$output"; then
   pass "T2-names-surface"
 else
   fail "T2-names-surface: $output"
@@ -135,16 +135,16 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T3-exit-1 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "STALE"; then
+if grep -q "STALE" <<<"$output"; then
   pass "T3-stale-marker"
 else
   fail "T3-stale-marker: $output"
 fi
 # Freshest surface (claude-code-plugin, 150.5h, last seen 2026-07-10) is named
 # with its last_day_seen and freshness value (A3 message contract).
-if echo "$output" | grep -q "claude-code-plugin" \
-  && echo "$output" | grep -q "2026-07-10" \
-  && echo "$output" | grep -q "150.5"; then
+if grep -q "claude-code-plugin" <<<"$output" \
+  && grep -q "2026-07-10" <<<"$output" \
+  && grep -q "150.5" <<<"$output"; then
   pass "T3-message-content"
 else
   fail "T3-message-content: $output"
@@ -160,9 +160,9 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T4-exit-1 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "discord-bot" \
-  && echo "$output" | grep -q "2026-07-10" \
-  && echo "$output" | grep -q "150.5"; then
+if grep -q "discord-bot" <<<"$output" \
+  && grep -q "2026-07-10" <<<"$output" \
+  && grep -q "150.5" <<<"$output"; then
   pass "T4-message-content"
 else
   fail "T4-message-content: $output"
@@ -178,7 +178,7 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T5-exit-1 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "never-seen"; then
+if grep -q "never-seen" <<<"$output"; then
   pass "T5-names-surface"
 else
   fail "T5-names-surface: $output"
@@ -194,7 +194,7 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T6-exit-1 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -qi "no captures"; then
+if grep -qi "no captures" <<<"$output"; then
   pass "T6-message"
 else
   fail "T6-message: $output"
@@ -210,7 +210,7 @@ if [ "$rc" -eq 2 ]; then
 else
   fail "T7-exit-2 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -qi "degraded"; then
+if grep -qi "degraded" <<<"$output"; then
   pass "T7-message"
 else
   fail "T7-message: $output"
@@ -226,7 +226,7 @@ if [ "$rc" -eq 2 ]; then
 else
   fail "T8-exit-2 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -qi "unreachable"; then
+if grep -qi "unreachable" <<<"$output"; then
   pass "T8-message"
 else
   fail "T8-message: $output"
@@ -242,7 +242,7 @@ if [ "$rc" -eq 2 ]; then
 else
   fail "T9-exit-2 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -qi "auth"; then
+if grep -qi "auth" <<<"$output"; then
   pass "T9-message"
 else
   fail "T9-message: $output"
@@ -258,7 +258,7 @@ if [ "$rc" -eq 2 ]; then
 else
   fail "T10-exit-2 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -qi "unparseable\|parse"; then
+if grep -qi "unparseable\|parse" <<<"$output"; then
   pass "T10-message"
 else
   fail "T10-message: $output"
@@ -304,7 +304,7 @@ if [ "$rc" -eq 0 ]; then
 else
   fail "T13-help-exit-0 (rc=$rc)"
 fi
-if echo "$output" | grep -q "Usage:"; then
+if grep -q "Usage:" <<<"$output"; then
   pass "T13-help-text"
 else
   fail "T13-help-text: $output"
@@ -322,7 +322,7 @@ if [ "$rc" -eq 2 ]; then
 else
   fail "T14-exit-2 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "must be a number"; then
+if grep -q "must be a number" <<<"$output"; then
   pass "T14-arg-error-message"
 else
   fail "T14-arg-error-message: $output"
@@ -341,7 +341,7 @@ if [ "$rc" -eq 2 ]; then
 else
   fail "T16-exit-2 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "server too old"; then
+if grep -q "server too old" <<<"$output"; then
   pass "T16-upgrade-message"
 else
   fail "T16-upgrade-message: $output"
@@ -383,7 +383,7 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T17-payload-threshold-honored (rc=$rc, out=$output) — old-26 default would wrongly give rc=0"
 fi
-if echo "$output" | grep -q "within 1h"; then
+if grep -q "within 1h" <<<"$output"; then
   pass "T17-message-shows-threshold"
 else
   fail "T17-message-shows-threshold: $output"
@@ -414,7 +414,7 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T19-payload-zero-honored (rc=$rc, out=$output) — 'field or 26' bug would wrongly give rc=0"
 fi
-if echo "$output" | grep -q "within 0h"; then
+if grep -q "within 0h" <<<"$output"; then
   pass "T19-message-shows-zero"
 else
   fail "T19-message-shows-zero: $output"
@@ -495,8 +495,8 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T21-exit-1 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "LAYERS-STALE" && echo "$output" | grep -q "universal-memory" \
-  && echo "$output" | grep -q "121" && echo "$output" | grep -q "7000"; then
+if grep -q "LAYERS-STALE" <<<"$output" && grep -q "universal-memory" <<<"$output" \
+  && grep -q "121" <<<"$output" && grep -q "7000" <<<"$output"; then
   pass "T21-message-content (project + lag + pending_bytes)"
 else
   fail "T21-message-content: $output"
@@ -534,7 +534,7 @@ if [ "$rc" -eq 0 ]; then
 else
   fail "T24a-exit-0-unchanged (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "layers key absent" && echo "$output" | grep -q "v1.16"; then
+if grep -q "layers key absent" <<<"$output" && grep -q "v1.16" <<<"$output"; then
   pass "T24a-breadcrumb"
 else
   fail "T24a-breadcrumb: $output"
@@ -549,7 +549,7 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T24b-exit-1-unchanged (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "layers key absent"; then
+if grep -q "layers key absent" <<<"$output"; then
   pass "T24b-breadcrumb"
 else
   fail "T24b-breadcrumb: $output"
@@ -565,7 +565,7 @@ if [ "$rc" -eq 2 ]; then
 else
   fail "T25-exit-2 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -qi "CHECK FAILED"; then
+if grep -qi "CHECK FAILED" <<<"$output"; then
   pass "T25-message"
 else
   fail "T25-message: $output"
@@ -581,7 +581,7 @@ if [ "$rc" -eq 2 ]; then
 else
   fail "T26-exit-2 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "broken-project"; then
+if grep -q "broken-project" <<<"$output"; then
   pass "T26-names-project"
 else
   fail "T26-names-project: $output"
@@ -617,9 +617,9 @@ fi
 # the LAYERS-STALE substring alone): the capture arm is pinned by its own
 # unmistakable text ("no surface captured"), which only the capture-STALE
 # message contains.
-if echo "$output" | grep -q "no surface captured" \
-  && echo "$output" | grep -q "LAYERS-STALE" \
-  && echo "$output" | grep -q "universal-memory"; then
+if grep -q "no surface captured" <<<"$output" \
+  && grep -q "LAYERS-STALE" <<<"$output" \
+  && grep -q "universal-memory" <<<"$output"; then
   pass "T28-message-names-both"
 else
   fail "T28-message-names-both: $output"
@@ -635,8 +635,8 @@ if [ "$rc" -eq 0 ]; then
 else
   fail "T29-exit-0-unchanged (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "layers check degraded" && echo "$output" | grep -q "layers-unavailable" \
-  && echo "$output" | grep -qi "INCOMPLETE"; then
+if grep -q "layers check degraded" <<<"$output" && grep -q "layers-unavailable" <<<"$output" \
+  && grep -qi "INCOMPLETE" <<<"$output"; then
   pass "T29-breadcrumb"
 else
   fail "T29-breadcrumb: $output"
@@ -652,7 +652,7 @@ if [ "$rc" -eq 0 ]; then
 else
   fail "T30-exit-0-unchanged (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "layers check degraded" && echo "$output" | grep -q "layers-partial"; then
+if grep -q "layers check degraded" <<<"$output" && grep -q "layers-partial" <<<"$output"; then
   pass "T30-breadcrumb"
 else
   fail "T30-breadcrumb: $output"
@@ -668,8 +668,8 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T31-exit-1-still-escalates (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "layers check degraded" && echo "$output" | grep -q "layers-partial" \
-  && echo "$output" | grep -q "LAYERS-STALE" && echo "$output" | grep -q "universal-memory"; then
+if grep -q "layers check degraded" <<<"$output" && grep -q "layers-partial" <<<"$output" \
+  && grep -q "LAYERS-STALE" <<<"$output" && grep -q "universal-memory" <<<"$output"; then
   pass "T31-both-signals-present"
 else
   fail "T31-both-signals-present: $output"
@@ -685,12 +685,12 @@ if [ "$rc" -eq 1 ]; then
 else
   fail "T32-exit-1 (rc=$rc, out=$output)"
 fi
-if echo "$output" | grep -q "lag never" && echo "$output" | grep -q "tmp-project"; then
+if grep -q "lag never" <<<"$output" && grep -q "tmp-project" <<<"$output"; then
   pass "T32-never-rendered"
 else
   fail "T32-never-rendered: $output"
 fi
-if echo "$output" | grep -q "Infinityh"; then
+if grep -q "Infinityh" <<<"$output"; then
   fail "T32-no-literal-infinityh: the raw JSON sentinel leaked into the operator-facing message: $output"
 else
   pass "T32-no-literal-infinityh"
@@ -718,15 +718,15 @@ echo "=== T33: signals count_7d>0 + fresh capture ⇒ exit 1, SIGNALS line names
 mock="$TMPDIR_ROOT/t33"; _make_mock_curl "$mock" 200 "$SIG_ALERT_FRESH"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T33-exit-1"; else fail "T33-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "SIGNALS" && echo "$output" | grep -q "claude-code-plugin" \
-  && echo "$output" | grep -q "empty-delta-filtered"; then
+if grep -q "SIGNALS" <<<"$output" && grep -q "claude-code-plugin" <<<"$output" \
+  && grep -q "empty-delta-filtered" <<<"$output"; then
   pass "T33-signals-text"
 else
   fail "T33-signals-text: $output"
 fi
 # Review catch: the escalation mail must still say whether freshness itself
 # was evaluated-and-green (the old FRESH-arm suffix, restored as its own line).
-if echo "$output" | grep -q "capture freshness itself OK"; then
+if grep -q "capture freshness itself OK" <<<"$output"; then
   pass "T33-freshness-context-line"
 else
   fail "T33-freshness-context-line: $output"
@@ -745,7 +745,7 @@ echo "=== T35: no signals key ⇒ ABSENT breadcrumb, exit 0 unchanged ==="
 mock="$TMPDIR_ROOT/t35"; _make_mock_curl "$mock" 200 "$FRESH_CAPTURE_ONLY"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T35-exit-0-unchanged"; else fail "T35-exit-0-unchanged (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "signals key absent"; then
+if grep -q "signals key absent" <<<"$output"; then
   pass "T35-breadcrumb"
 else
   fail "T35-breadcrumb: $output"
@@ -757,7 +757,7 @@ echo "=== T36: signals garbage string ⇒ exit 2 CHECK FAILED ==="
 mock="$TMPDIR_ROOT/t36"; _make_mock_curl "$mock" 200 "$SIG_MALFORMED"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T36-exit-2"; else fail "T36-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CHECK FAILED"; then pass "T36-check-failed-text"; else fail "T36-check-failed-text: $output"; fi
+if grep -q "CHECK FAILED" <<<"$output"; then pass "T36-check-failed-text"; else fail "T36-check-failed-text: $output"; fi
 
 # ─── T37: signals null while capture present ⇒ exit 2 (drift tripwire) ──────
 echo ""
@@ -779,7 +779,7 @@ echo "=== T39: signals:null + capture:null ⇒ exit 2 via the capture verdict ==
 mock="$TMPDIR_ROOT/t39"; _make_mock_curl "$mock" 200 "$SIG_NULL_CAPTURE_NULL"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T39-exit-2"; else fail "T39-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "freshness cannot be assessed"; then
+if grep -q "freshness cannot be assessed" <<<"$output"; then
   pass "T39-capture-verdict-carries-it"
 else
   fail "T39-capture-verdict-carries-it: $output"
@@ -791,7 +791,7 @@ echo "=== T40: signals alert + layers stale on FRESH capture ⇒ exit 1, BOTH li
 mock="$TMPDIR_ROOT/t40"; _make_mock_curl "$mock" 200 "$SIG_ALERT_PLUS_LAYERS_STALE"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T40-exit-1"; else fail "T40-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "SIGNALS" && echo "$output" | grep -q "LAYERS-STALE"; then
+if grep -q "SIGNALS" <<<"$output" && grep -q "LAYERS-STALE" <<<"$output"; then
   pass "T40-both-sections-named"
 else
   fail "T40-both-sections-named: $output"
@@ -803,7 +803,7 @@ echo "=== T41: stale capture + signals alert ⇒ exit 1, STALE and SIGNALS both 
 mock="$TMPDIR_ROOT/t41"; _make_mock_curl "$mock" 200 "$SIG_ALERT_STALE"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T41-exit-1"; else fail "T41-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "STALE" && echo "$output" | grep -q "SIGNALS"; then
+if grep -q "STALE" <<<"$output" && grep -q "SIGNALS" <<<"$output"; then
   pass "T41-both-present"
 else
   fail "T41-both-present: $output"
@@ -815,7 +815,7 @@ echo "=== T42a: layers malformed + signals alert ⇒ exit 2 AND the SIGNALS line
 mock="$TMPDIR_ROOT/t42a"; _make_mock_curl "$mock" 200 "$LAYERS_MALFORMED_SIG_ALERT"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T42a-exit-2"; else fail "T42a-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "SIGNALS" && echo "$output" | grep -q "no-python"; then
+if grep -q "SIGNALS" <<<"$output" && grep -q "no-python" <<<"$output"; then
   pass "T42a-signals-echoed"
 else
   fail "T42a-signals-echoed: $output"
@@ -825,7 +825,7 @@ echo "=== T42b: signals malformed + layers stale ⇒ exit 2 AND the LAYERS-STALE
 mock="$TMPDIR_ROOT/t42b"; _make_mock_curl "$mock" 200 "$SIG_MALFORMED_LAYERS_STALE"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T42b-exit-2"; else fail "T42b-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "LAYERS-STALE"; then
+if grep -q "LAYERS-STALE" <<<"$output"; then
   pass "T42b-layers-echoed"
 else
   fail "T42b-layers-echoed: $output"
@@ -845,8 +845,8 @@ echo "=== T44: signals AND layers both malformed ⇒ exit 2, both faults named (
 mock="$TMPDIR_ROOT/t44"; _make_mock_curl "$mock" 200 "$BOTH_MALFORMED"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T44-exit-2"; else fail "T44-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "signals key present but malformed" \
-  && echo "$output" | grep -q "layers key present but malformed"; then
+if grep -q "signals key present but malformed" <<<"$output" \
+  && grep -q "layers key present but malformed" <<<"$output"; then
   pass "T44-both-faults-named"
 else
   fail "T44-both-faults-named: $output"
@@ -861,7 +861,7 @@ echo "=== T45: signals malformed + no layers key ⇒ exit 2 AND the layers ABSEN
 mock="$TMPDIR_ROOT/t45"; _make_mock_curl "$mock" 200 "$SIG_MALFORMED_NO_LAYERS"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T45-exit-2"; else fail "T45-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "layers key absent"; then
+if grep -q "layers key absent" <<<"$output"; then
   pass "T45-absent-breadcrumb-survives"
 else
   fail "T45-absent-breadcrumb-survives: $output"
@@ -876,7 +876,7 @@ echo "=== T46: signals malformed + stale captures ⇒ exit 2, capture-STALE text
 mock="$TMPDIR_ROOT/t46"; _make_mock_curl "$mock" 200 "$SIG_MALFORMED_CAPTURE_STALE"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T46-exit-2"; else fail "T46-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "no surface captured"; then
+if grep -q "no surface captured" <<<"$output"; then
   pass "T46-capture-stale-text-survives"
 else
   fail "T46-capture-stale-text-survives: $output"
@@ -909,7 +909,7 @@ echo "=== T47: no crash-dead fields (old server) ⇒ ABSENT breadcrumb, exit 0 u
 mock="$TMPDIR_ROOT/t47"; _make_mock_curl "$mock" 200 "$FRESH_CAPTURE_ONLY"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T47-exit-0-unchanged"; else fail "T47-exit-0-unchanged (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "crash-dead class NOT checked"; then
+if grep -q "crash-dead class NOT checked" <<<"$output"; then
   pass "T47-breadcrumb"
 else
   fail "T47-breadcrumb: $output"
@@ -921,13 +921,13 @@ echo "=== T48a: armed surface, turns_7d>0 ⇒ exit 0, no CRASH-DEAD line ==="
 mock="$TMPDIR_ROOT/t48a"; _make_mock_curl "$mock" 200 "$CD_OK"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T48a-exit-0"; else fail "T48a-exit-0 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CRASH-DEAD"; then fail "T48a-no-line: $output"; else pass "T48a-no-line"; fi
+if grep -q "CRASH-DEAD" <<<"$output"; then fail "T48a-no-line: $output"; else pass "T48a-no-line"; fi
 echo ""
 echo "=== T48b: UNARMED surface with abstains>0 (last_turn_day null — the mem0-compat/verify-185 shape) ⇒ NO alert ==="
 mock="$TMPDIR_ROOT/t48b"; _make_mock_curl "$mock" 200 "$CD_UNARMED"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T48b-exit-0"; else fail "T48b-exit-0 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CRASH-DEAD"; then fail "T48b-no-line: $output"; else pass "T48b-no-line"; fi
+if grep -q "CRASH-DEAD" <<<"$output"; then fail "T48b-no-line: $output"; else pass "T48b-no-line"; fi
 
 # ─── T49: ALERT — armed-dead on FRESH capture ⇒ exit 1, full message ────────
 echo ""
@@ -935,13 +935,13 @@ echo "=== T49: armed + turns_7d 0 + abstains>0 on FRESH capture ⇒ exit 1, mess
 mock="$TMPDIR_ROOT/t49"; _make_mock_curl "$mock" 200 "$CD_ALERT"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T49-exit-1"; else fail "T49-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CRASH-DEAD" && echo "$output" | grep -q "claude-code-plugin" \
-  && echo "$output" | grep -q "5 abstained" && echo "$output" | grep -q "2026-06-20"; then
+if grep -q "CRASH-DEAD" <<<"$output" && grep -q "claude-code-plugin" <<<"$output" \
+  && grep -q "5 abstained" <<<"$output" && grep -q "2026-06-20" <<<"$output"; then
   pass "T49-message-content"
 else
   fail "T49-message-content: $output"
 fi
-if echo "$output" | grep -q "capture freshness itself OK"; then
+if grep -q "capture freshness itself OK" <<<"$output"; then
   pass "T49-freshness-context-line"
 else
   fail "T49-freshness-context-line: $output"
@@ -952,12 +952,12 @@ echo ""
 echo "=== T50a: alerting claude-code-plugin message CONTAINS the stop.sh prescription + the tail ==="
 mock="$TMPDIR_ROOT/t50a"; _make_mock_curl "$mock" 200 "$CD_ALERT"
 run_alert "$mock"
-if echo "$output" | grep -q "hooks.json still binds Stop"; then
+if grep -q "hooks.json still binds Stop" <<<"$output"; then
   pass "T50a-prescription-present"
 else
   fail "T50a-prescription-present: $output"
 fi
-if echo "$output" | grep -q "clears itself"; then
+if grep -q "clears itself" <<<"$output"; then
   pass "T50a-tail-present"
 else
   fail "T50a-tail-present: $output"
@@ -967,12 +967,12 @@ echo "=== T50b: alerting unknown-surface message does NOT contain the stop.sh pr
 mock="$TMPDIR_ROOT/t50b"; _make_mock_curl "$mock" 200 "$CD_ALERT_UNKNOWN"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T50b-exit-1"; else fail "T50b-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "hooks.json"; then
+if grep -q "hooks.json" <<<"$output"; then
   fail "T50b-no-prescription: $output"
 else
   pass "T50b-no-prescription"
 fi
-if echo "$output" | grep -q "clears itself"; then
+if grep -q "clears itself" <<<"$output"; then
   pass "T50b-tail-present"
 else
   fail "T50b-tail-present: $output"
@@ -1000,7 +1000,7 @@ CD_MISSING_LAST_TURN='{"schema_version":1,"capture":{"claude-code-plugin":{"last
 mock="$TMPDIR_ROOT/t51d"; _make_mock_curl "$mock" 200 "$CD_MISSING_LAST_TURN"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T51d-exit-2"; else fail "T51d-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "missing last_turn_day"; then
+if grep -q "missing last_turn_day" <<<"$output"; then
   pass "T51d-error-names-field"
 else
   fail "T51d-error-names-field: $output"
@@ -1012,12 +1012,12 @@ echo "=== T52a: capture:[] ⇒ crash-dead CHECK-FAILED text, NOT the ABSENT brea
 mock="$TMPDIR_ROOT/t52a"; _make_mock_curl "$mock" 200 "$CD_CAPTURE_ARRAY"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T52a-exit-2"; else fail "T52a-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "crash-dead class NOT checked"; then
+if grep -q "crash-dead class NOT checked" <<<"$output"; then
   fail "T52a-not-absent: $output"
 else
   pass "T52a-not-absent"
 fi
-if echo "$output" | grep -q "crash-dead fields cannot be read"; then
+if grep -q "crash-dead fields cannot be read" <<<"$output"; then
   pass "T52a-error-text"
 else
   fail "T52a-error-text: $output"
@@ -1027,7 +1027,7 @@ echo "=== T52b: capture:{\"a\":5} (non-dict entry, no new fields anywhere) ⇒ A
 mock="$TMPDIR_ROOT/t52b"; _make_mock_curl "$mock" 200 "$CD_CAPTURE_NONDICT_ENTRY"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T52b-exit-2-from-freshness"; else fail "T52b-exit-2-from-freshness (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "crash-dead class NOT checked"; then
+if grep -q "crash-dead class NOT checked" <<<"$output"; then
   pass "T52b-absent-breadcrumb"
 else
   fail "T52b-absent-breadcrumb: $output"
@@ -1039,13 +1039,13 @@ echo "=== T53a: capture:{} ⇒ crash-dead stays quiet-OK (no breadcrumb, no line
 mock="$TMPDIR_ROOT/t53a"; _make_mock_curl "$mock" 200 "$EMPTY_CAPTURE"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T53a-exit-1-stale"; else fail "T53a-exit-1-stale (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -qi "crash-dead"; then fail "T53a-quiet: $output"; else pass "T53a-quiet"; fi
+if grep -qi "crash-dead" <<<"$output"; then fail "T53a-quiet: $output"; else pass "T53a-quiet"; fi
 echo ""
 echo "=== T53b: capture:null (degraded) ⇒ crash-dead DEGRADED-quiet, no double report ==="
 mock="$TMPDIR_ROOT/t53b"; _make_mock_curl "$mock" 200 "$DEGRADED"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T53b-exit-2"; else fail "T53b-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -qi "crash-dead"; then fail "T53b-quiet: $output"; else pass "T53b-quiet"; fi
+if grep -qi "crash-dead" <<<"$output"; then fail "T53b-quiet: $output"; else pass "T53b-quiet"; fi
 
 # ─── T54: print-all combinations ────────────────────────────────────────────
 echo ""
@@ -1053,7 +1053,7 @@ echo "=== T54a: crash-dead ALERT + layers STALE ⇒ exit 1, BOTH lines ==="
 mock="$TMPDIR_ROOT/t54a"; _make_mock_curl "$mock" 200 "$CD_ALERT_PLUS_LAYERS"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T54a-exit-1"; else fail "T54a-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CRASH-DEAD" && echo "$output" | grep -q "LAYERS-STALE"; then
+if grep -q "CRASH-DEAD" <<<"$output" && grep -q "LAYERS-STALE" <<<"$output"; then
   pass "T54a-both-lines"
 else
   fail "T54a-both-lines: $output"
@@ -1063,7 +1063,7 @@ echo "=== T54b: crash-dead ALERT + signals ALERT ⇒ exit 1, BOTH lines ==="
 mock="$TMPDIR_ROOT/t54b"; _make_mock_curl "$mock" 200 "$CD_ALERT_PLUS_SIG"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T54b-exit-1"; else fail "T54b-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CRASH-DEAD" && echo "$output" | grep -q "SIGNALS"; then
+if grep -q "CRASH-DEAD" <<<"$output" && grep -q "SIGNALS" <<<"$output"; then
   pass "T54b-both-lines"
 else
   fail "T54b-both-lines: $output"
@@ -1073,7 +1073,7 @@ echo "=== T54c: crash-dead MALFORMED + layers STALE ⇒ exit 2 AND the LAYERS-ST
 mock="$TMPDIR_ROOT/t54c"; _make_mock_curl "$mock" 200 "$CD_MALFORMED_PLUS_LAYERS_STALE"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T54c-exit-2"; else fail "T54c-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "LAYERS-STALE"; then
+if grep -q "LAYERS-STALE" <<<"$output"; then
   pass "T54c-layers-echoed"
 else
   fail "T54c-layers-echoed: $output"
@@ -1089,8 +1089,8 @@ echo ""
 echo "=== T55b: --help content-asserts the crash-dead section + both tail facts ==="
 output=$(bash "$BIN" --help 2>&1) && rc=0 || rc=$?
 if [ "$rc" -eq 0 ]; then pass "T55b-exit-0"; else fail "T55b-exit-0 (rc=$rc)"; fi
-if echo "$output" | grep -qi "crash-dead" && echo "$output" | grep -q "clears itself" \
-  && echo "$output" | grep -qi "idle week"; then
+if grep -qi "crash-dead" <<<"$output" && grep -q "clears itself" <<<"$output" \
+  && grep -qi "idle week" <<<"$output"; then
   pass "T55b-help-content"
 else
   fail "T55b-help-content: $output"
@@ -1134,7 +1134,7 @@ echo "=== T56: pre-#297 payload (no undated_imputation key) ⇒ ABSENT breadcrum
 mock="$TMPDIR_ROOT/t56"; _make_mock_curl "$mock" 200 "$CD_OK"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T56-exit-0-unchanged"; else fail "T56-exit-0-unchanged (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "stuck-cache class NOT checked"; then pass "T56-breadcrumb"; else fail "T56-breadcrumb: $output"; fi
+if grep -q "stuck-cache class NOT checked" <<<"$output"; then pass "T56-breadcrumb"; else fail "T56-breadcrumb: $output"; fi
 
 # ─── T57: decay OFF ⇒ quiet no matter what the cache says (the block is inert) ─
 echo ""
@@ -1142,13 +1142,13 @@ echo "=== T57a: enabled:false, healthy-empty cache ⇒ exit 0, no IMPUTATION tex
 mock="$TMPDIR_ROOT/t57a"; _make_mock_curl "$mock" 200 "$IMP_P_OFF"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T57a-exit-0"; else fail "T57a-exit-0 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -qi "imputation"; then fail "T57a-quiet: $output"; else pass "T57a-quiet"; fi
+if grep -qi "imputation" <<<"$output"; then fail "T57a-quiet: $output"; else pass "T57a-quiet"; fi
 echo ""
 echo "=== T57b: enabled:false but last_refresh_failed:true ⇒ STILL exit 0 and quiet (inert while decay is off) ==="
 mock="$TMPDIR_ROOT/t57b"; _make_mock_curl "$mock" 200 "$IMP_P_OFF_FAILED"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T57b-exit-0"; else fail "T57b-exit-0 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -qi "imputation"; then fail "T57b-quiet: $output"; else pass "T57b-quiet"; fi
+if grep -qi "imputation" <<<"$output"; then fail "T57b-quiet: $output"; else pass "T57b-quiet"; fi
 
 # ─── T58: decay ON, healthy shapes ⇒ exit 0, no line ────────────────────────
 echo ""
@@ -1156,19 +1156,19 @@ echo "=== T58a: enabled:true, relative, attempt 0.5h after a 1.5h-old success �
 mock="$TMPDIR_ROOT/t58a"; _make_mock_curl "$mock" 200 "$IMP_P_OK"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T58a-exit-0"; else fail "T58a-exit-0 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "IMPUTATION-STUCK"; then fail "T58a-no-line: $output"; else pass "T58a-no-line"; fi
+if grep -q "IMPUTATION-STUCK" <<<"$output"; then fail "T58a-no-line: $output"; else pass "T58a-no-line"; fi
 echo ""
 echo "=== T58b: gap EXACTLY 2 × ttl_ms (7200000) ⇒ not stuck (strict >), exit 0 ==="
 mock="$TMPDIR_ROOT/t58b"; _make_mock_curl "$mock" 200 "$IMP_P_GAP_BOUNDARY"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T58b-exit-0"; else fail "T58b-exit-0 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "IMPUTATION-STUCK"; then fail "T58b-no-line: $output"; else pass "T58b-no-line"; fi
+if grep -q "IMPUTATION-STUCK" <<<"$output"; then fail "T58b-no-line: $output"; else pass "T58b-no-line"; fi
 echo ""
 echo "=== T58c: never-succeeded cache with an attempt in flight (computed_age null, attempt 5s, not failed) ⇒ transient, exit 0 ==="
 mock="$TMPDIR_ROOT/t58c"; _make_mock_curl "$mock" 200 "$IMP_P_INFLIGHT"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T58c-exit-0"; else fail "T58c-exit-0 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "IMPUTATION-STUCK"; then fail "T58c-no-line: $output"; else pass "T58c-no-line"; fi
+if grep -q "IMPUTATION-STUCK" <<<"$output"; then fail "T58c-no-line: $output"; else pass "T58c-no-line"; fi
 
 # ─── T59: the two §4.5 conditions ⇒ exit 1 with the IMPUTATION-STUCK line ───
 echo ""
@@ -1176,8 +1176,8 @@ echo "=== T59a: (a) last_refresh_failed:true ⇒ exit 1, line carries last_error
 mock="$TMPDIR_ROOT/t59a"; _make_mock_curl "$mock" 200 "$IMP_P_FAILED"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T59a-exit-1"; else fail "T59a-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "IMPUTATION-STUCK" && echo "$output" | grep -q "scan timed out after 60000 ms" \
-  && echo "$output" | grep -q "capture freshness itself OK"; then
+if grep -q "IMPUTATION-STUCK" <<<"$output" && grep -q "scan timed out after 60000 ms" <<<"$output" \
+  && grep -q "capture freshness itself OK" <<<"$output"; then
   pass "T59a-line-content"
 else
   fail "T59a-line-content: $output"
@@ -1187,7 +1187,7 @@ echo "=== T59b: (b) computed_age − attempt_age > 2 × ttl (10800001 − 600000
 mock="$TMPDIR_ROOT/t59b"; _make_mock_curl "$mock" 200 "$IMP_P_GAP"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T59b-exit-1"; else fail "T59b-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "IMPUTATION-STUCK" && echo "$output" | grep -q "2 x TTL"; then
+if grep -q "IMPUTATION-STUCK" <<<"$output" && grep -q "2 x TTL" <<<"$output"; then
   pass "T59b-line-content"
 else
   fail "T59b-line-content: $output"
@@ -1199,7 +1199,7 @@ echo "=== T60a: server flags its own read degraded (undated-imputation-unavailab
 mock="$TMPDIR_ROOT/t60a"; _make_mock_curl "$mock" 200 "$IMP_P_UNAVAILABLE"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T60a-exit-2"; else fail "T60a-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CHECK FAILED" && echo "$output" | grep -q "undated-imputation-unavailable"; then
+if grep -q "CHECK FAILED" <<<"$output" && grep -q "undated-imputation-unavailable" <<<"$output"; then
   pass "T60a-check-failed-text"
 else
   fail "T60a-check-failed-text: $output"
@@ -1209,7 +1209,7 @@ echo "=== T60b: undated_imputation:[] ⇒ exit 2 (dict guard) ==="
 mock="$TMPDIR_ROOT/t60b"; _make_mock_curl "$mock" 200 "$IMP_P_ARRAY"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T60b-exit-2"; else fail "T60b-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CHECK FAILED"; then pass "T60b-check-failed"; else fail "T60b-check-failed: $output"; fi
+if grep -q "CHECK FAILED" <<<"$output"; then pass "T60b-check-failed"; else fail "T60b-check-failed: $output"; fi
 echo ""
 echo "=== T60c: ttl_ms:\"1h\" ⇒ exit 2 ==="
 mock="$TMPDIR_ROOT/t60c"; _make_mock_curl "$mock" 200 "$IMP_P_BAD_TTL"
@@ -1227,7 +1227,7 @@ echo "=== T61a: imputation ALERT + layers STALE ⇒ exit 1, BOTH lines ==="
 mock="$TMPDIR_ROOT/t61a"; _make_mock_curl "$mock" 200 "$IMP_P_FAILED_PLUS_LAYERS"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T61a-exit-1"; else fail "T61a-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "IMPUTATION-STUCK" && echo "$output" | grep -q "LAYERS-STALE"; then
+if grep -q "IMPUTATION-STUCK" <<<"$output" && grep -q "LAYERS-STALE" <<<"$output"; then
   pass "T61a-both-lines"
 else
   fail "T61a-both-lines: $output"
@@ -1237,7 +1237,7 @@ echo "=== T61b: imputation MALFORMED + layers STALE ⇒ exit 2 AND the LAYERS-ST
 mock="$TMPDIR_ROOT/t61b"; _make_mock_curl "$mock" 200 "$IMP_P_BAD_TTL_PLUS_LAYERS"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T61b-exit-2"; else fail "T61b-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "LAYERS-STALE" && echo "$output" | grep -q "CHECK FAILED"; then
+if grep -q "LAYERS-STALE" <<<"$output" && grep -q "CHECK FAILED" <<<"$output"; then
   pass "T61b-layers-echoed"
 else
   fail "T61b-layers-echoed: $output"
@@ -1248,8 +1248,8 @@ echo ""
 echo "=== T62: --help names IMPUTATION-STUCK and both stuck-cache conditions ==="
 output=$(bash "$BIN" --help 2>&1) && rc=0 || rc=$?
 if [ "$rc" -eq 0 ]; then pass "T62-exit-0"; else fail "T62-exit-0 (rc=$rc)"; fi
-if echo "$output" | grep -q "IMPUTATION-STUCK" && echo "$output" | grep -qi "last refresh attempt failed" \
-  && echo "$output" | grep -qi "2 × TTL"; then
+if grep -q "IMPUTATION-STUCK" <<<"$output" && grep -qi "last refresh attempt failed" <<<"$output" \
+  && grep -qi "2 × TTL" <<<"$output"; then
   pass "T62-help-content"
 else
   fail "T62-help-content: $output"
@@ -1284,7 +1284,7 @@ echo "=== T63: checkpoint_failure {} + fresh ⇒ exit 0, no CHECKPOINT-FAILURE l
 mock="$TMPDIR_ROOT/t63"; _make_mock_curl "$mock" 200 "$CKPT_ZERO"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T63-exit-0"; else fail "T63-exit-0 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CHECKPOINT-FAILURE"; then
+if grep -q "CHECKPOINT-FAILURE" <<<"$output"; then
   fail "T63-silent: healthy zero must not mention the arm: $output"
 else
   pass "T63-silent"
@@ -1296,7 +1296,7 @@ echo "=== T64: checkpoint_failure failed=2 ⇒ exit 1 + CHECKPOINT-FAILURE line 
 mock="$TMPDIR_ROOT/t64"; _make_mock_curl "$mock" 200 "$CKPT_FAILED"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T64-exit-1"; else fail "T64-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CHECKPOINT-FAILURE" && echo "$output" | grep -q "proj-a"; then
+if grep -q "CHECKPOINT-FAILURE" <<<"$output" && grep -q "proj-a" <<<"$output"; then
   pass "T64-names-project"
 else
   fail "T64-names-project: $output"
@@ -1319,7 +1319,7 @@ _t66() {
   local name="$1" fixture="$2"
   mock="$TMPDIR_ROOT/t66-$name"; _make_mock_curl "$mock" 200 "$fixture"
   run_alert "$mock"
-  if [ "$rc" -eq 0 ] && ! echo "$output" | grep -q "CHECKPOINT-FAILURE"; then
+  if [ "$rc" -eq 0 ] && ! grep -q "CHECKPOINT-FAILURE" <<<"$output"; then
     pass "T66-$name-silent"
   else
     fail "T66-$name-silent (rc=$rc, out=$output)"
@@ -1337,7 +1337,7 @@ _t66b() {
   local name="$1" fixture="$2"
   mock="$TMPDIR_ROOT/t66b-$name"; _make_mock_curl "$mock" 200 "$fixture"
   run_alert "$mock"
-  if [ "$rc" -eq 1 ] && echo "$output" | grep -q "CHECKPOINT-FAILURE" && echo "$output" | grep -q "proj-a"; then
+  if [ "$rc" -eq 1 ] && grep -q "CHECKPOINT-FAILURE" <<<"$output" && grep -q "proj-a" <<<"$output"; then
     pass "T66b-$name-fires"
   else
     fail "T66b-$name-fires (rc=$rc, out=$output)"
@@ -1355,7 +1355,7 @@ if [ "$rc" -eq 1 ]; then pass "T67-exit-1"; else fail "T67-exit-1 (rc=$rc, out=$
 # The whole breakdown rides the line: a contended-heavy project alongside a
 # failure is a different diagnosis than a failure alone, and the non-triggering
 # counts ARE the base-rate measurement the promotion decision defers to.
-if echo "$output" | grep -q "contended x20" && echo "$output" | grep -q "failed x1"; then
+if grep -q "contended x20" <<<"$output" && grep -q "failed x1" <<<"$output"; then
   pass "T67-full-breakdown"
 else
   fail "T67-full-breakdown: $output"
@@ -1373,7 +1373,7 @@ echo "=== T68: signals present, no checkpoint_failure key ⇒ ABSENT breadcrumb,
 mock="$TMPDIR_ROOT/t68"; _make_mock_curl "$mock" 200 "$CKPT_ABSENT_KEY"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T68-exit-0-not-2"; else fail "T68-exit-0-not-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "no checkpoint_failure key"; then
+if grep -q "no checkpoint_failure key" <<<"$output"; then
   pass "T68-breadcrumb"
 else
   fail "T68-breadcrumb: $output"
@@ -1389,7 +1389,7 @@ echo "=== T69: checkpoint_failure:null while signals present ⇒ exit 2, the rol
 mock="$TMPDIR_ROOT/t69"; _make_mock_curl "$mock" 200 "$CKPT_NULL"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T69-exit-2-loud"; else fail "T69-exit-2-loud (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CHECK FAILED" && echo "$output" | grep -q "DARK"; then
+if grep -q "CHECK FAILED" <<<"$output" && grep -q "DARK" <<<"$output"; then
   pass "T69-names-the-dark-signal"
 else
   fail "T69-names-the-dark-signal: $output"
@@ -1401,7 +1401,7 @@ echo "=== T70: checkpoint_failure:\"garbage\" ⇒ exit 2 CHECK FAILED ==="
 mock="$TMPDIR_ROOT/t70"; _make_mock_curl "$mock" 200 "$CKPT_MALFORMED"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T70-exit-2"; else fail "T70-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CHECK FAILED"; then pass "T70-check-failed-text"; else fail "T70-check-failed-text: $output"; fi
+if grep -q "CHECK FAILED" <<<"$output"; then pass "T70-check-failed-text"; else fail "T70-check-failed-text: $output"; fi
 
 # ─── #314 T07: SWEEP-FAILURE (signals.sweep_failure, keyed by project) ──────
 # The idle sweep's two outcomes LAYERS-STALE cannot see: a reindex-stage failure
@@ -1420,12 +1420,12 @@ echo "=== T71: sweep_failure reindex_failed=1 + fresh capture ⇒ exit 1 + SWEEP
 mock="$TMPDIR_ROOT/t71"; _make_mock_curl "$mock" 200 "$SWEEP_REINDEX"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T71-exit-1"; else fail "T71-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "SWEEP-FAILURE — proj-s: 1 sweep checkpoint(s) in 7d (reindex_failed x1; last 2026-07-17)"; then
+if grep -q "SWEEP-FAILURE — proj-s: 1 sweep checkpoint(s) in 7d (reindex_failed x1; last 2026-07-17)" <<<"$output"; then
   pass "T71-names-project-and-outcome"
 else
   fail "T71-names-project-and-outcome: $output"
 fi
-if echo "$output" | grep -q "CHECKPOINT-FAILURE"; then
+if grep -q "CHECKPOINT-FAILURE" <<<"$output"; then
   fail "T71-not-the-accepted-mode-arm: $output"
 else
   pass "T71-not-the-accepted-mode-arm"
@@ -1435,7 +1435,7 @@ echo ""
 echo "=== T72: sweep_failure rejected=2 ⇒ exit 1 + SWEEP-FAILURE ==="
 mock="$TMPDIR_ROOT/t72"; _make_mock_curl "$mock" 200 "$SWEEP_REJECTED"
 run_alert "$mock"
-if [ "$rc" -eq 1 ] && echo "$output" | grep -q "SWEEP-FAILURE — proj-s: 2 sweep checkpoint(s) in 7d (rejected x2"; then
+if [ "$rc" -eq 1 ] && grep -q "SWEEP-FAILURE — proj-s: 2 sweep checkpoint(s) in 7d (rejected x2" <<<"$output"; then
   pass "T72-fires"
 else
   fail "T72-fires (rc=$rc, out=$output)"
@@ -1445,7 +1445,7 @@ echo ""
 echo "=== T73: sweep_failure {} ⇒ exit 0, silent ==="
 mock="$TMPDIR_ROOT/t73"; _make_mock_curl "$mock" 200 "$SWEEP_ZERO"
 run_alert "$mock"
-if [ "$rc" -eq 0 ] && ! echo "$output" | grep -qi "sweep"; then
+if [ "$rc" -eq 0 ] && ! grep -qi "sweep" <<<"$output"; then
   pass "T73-silent"
 else
   fail "T73-silent (rc=$rc, out=$output)"
@@ -1456,14 +1456,14 @@ echo "=== T74: signals present, no sweep_failure key ⇒ ABSENT breadcrumb, exit
 mock="$TMPDIR_ROOT/t74"; _make_mock_curl "$mock" 200 "$SWEEP_ABSENT_KEY"
 run_alert "$mock"
 if [ "$rc" -eq 0 ]; then pass "T74-exit-0-not-2"; else fail "T74-exit-0-not-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "no sweep_failure key"; then pass "T74-breadcrumb"; else fail "T74-breadcrumb: $output"; fi
+if grep -q "no sweep_failure key" <<<"$output"; then pass "T74-breadcrumb"; else fail "T74-breadcrumb: $output"; fi
 
 echo ""
 echo "=== T75: sweep_failure:null while signals present ⇒ exit 2, the sweep's own reader degraded ==="
 mock="$TMPDIR_ROOT/t75"; _make_mock_curl "$mock" 200 "$SWEEP_NULL"
 run_alert "$mock"
 if [ "$rc" -eq 2 ]; then pass "T75-exit-2"; else fail "T75-exit-2 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -q "CHECK FAILED — sweep_failure is null"; then pass "T75-names-the-family"; else fail "T75-names-the-family: $output"; fi
+if grep -q "CHECK FAILED — sweep_failure is null" <<<"$output"; then pass "T75-names-the-family"; else fail "T75-names-the-family: $output"; fi
 
 # ─── #314 T4 (spec D12): the LAYERS-STALE text on an age-measuring server ───
 # A layer is stale when its oldest undigested content has waited past the
@@ -1488,19 +1488,19 @@ echo "=== T76-T78: age, never-digested, repair-arm and unknown-age text, each wi
 mock="$TMPDIR_ROOT/t76"; _make_mock_curl "$mock" 200 "$AGE_LAYERS"
 run_alert "$mock"
 if [ "$rc" -eq 1 ]; then pass "T76-exit-1"; else fail "T76-exit-1 (rc=$rc, out=$output)"; fi
-if echo "$output" | grep -qF "aged (undigested for 31.2h, pending 2000 bytes; sweep: failed 2026-10-01T10:00:04.000Z)"; then
+if grep -qF "aged (undigested for 31.2h, pending 2000 bytes; sweep: failed 2026-10-01T10:00:04.000Z)" <<<"$output"; then
   pass "T76-age-with-sweep-outcome"
 else
   fail "T76-age-with-sweep-outcome: $output"
 fi
-if echo "$output" | grep -qF "newborn (never digested, pending 700 bytes)"; then pass "T77-never-digested"; else fail "T77-never-digested: $output"; fi
-if echo "$output" | grep -qF "unindexed (summary written 2026-09-29T12:00:00.000Z is not indexed; repaired at the layer's next checkpoint; sweep: failed 2026-10-01T10:00:09.000Z, repair failed)"; then
+if grep -qF "newborn (never digested, pending 700 bytes)" <<<"$output"; then pass "T77-never-digested"; else fail "T77-never-digested: $output"; fi
+if grep -qF "unindexed (summary written 2026-09-29T12:00:00.000Z is not indexed; repaired at the layer's next checkpoint; sweep: failed 2026-10-01T10:00:09.000Z, repair failed)" <<<"$output"; then
   pass "T78-repair-arm"
 else
   fail "T78-repair-arm: $output"
 fi
-if echo "$output" | grep -qF "grown (undigested, age unknown, pending 900 bytes)"; then pass "T78b-age-unknown"; else fail "T78b-age-unknown: $output"; fi
-if echo "$output" | grep -q "calm\|Infinity\|lag "; then
+if grep -qF "grown (undigested, age unknown, pending 900 bytes)" <<<"$output"; then pass "T78b-age-unknown"; else fail "T78b-age-unknown: $output"; fi
+if grep -q "calm\|Infinity\|lag " <<<"$output"; then
   fail "T76-only-stale-layers-and-no-lag-text: $output"
 else
   pass "T76-only-stale-layers-and-no-lag-text"
@@ -1513,7 +1513,7 @@ echo ""
 echo "=== T79: no age_hours ⇒ the lag fallback text ==="
 mock="$TMPDIR_ROOT/t79"; _make_mock_curl "$mock" 200 "$LAG_ONLY_WITH_SWEEP"
 run_alert "$mock"
-if [ "$rc" -eq 1 ] && echo "$output" | grep -qF "old (lag 40.2h, pending 9000 bytes)"; then
+if [ "$rc" -eq 1 ] && grep -qF "old (lag 40.2h, pending 9000 bytes)" <<<"$output"; then
   pass "T79-lag-fallback"
 else
   fail "T79-lag-fallback (rc=$rc, out=$output)"
@@ -1526,7 +1526,7 @@ echo ""
 echo "=== T80: a malformed sweep block ⇒ the stale line still prints, without a sweep part ==="
 mock="$TMPDIR_ROOT/t80"; _make_mock_curl "$mock" 200 "$MALFORMED_SWEEP"
 run_alert "$mock"
-if [ "$rc" -eq 1 ] && echo "$output" | grep -qF "aged (undigested for 31.2h, pending 2000 bytes)"; then
+if [ "$rc" -eq 1 ] && grep -qF "aged (undigested for 31.2h, pending 2000 bytes)" <<<"$output"; then
   pass "T80-malformed-sweep-ignored"
 else
   fail "T80-malformed-sweep-ignored (rc=$rc, out=$output)"

@@ -99,8 +99,8 @@ else
   if [ "$(file_mode "$T/home/.um/endpoint")" = "600" ]; then pass "S1: endpoint mode 600"; else fail "S1: endpoint mode $(file_mode "$T/home/.um/endpoint")"; fi
   if [ "$(file_mode "$T/home/.um/auth-token")" = "600" ]; then pass "S1: auth-token mode 600"; else fail "S1: auth-token mode $(file_mode "$T/home/.um/auth-token")"; fi
 fi
-if echo "$ST_OUT" | grep -q "verified"; then pass "S1: prints verification result"; else fail "S1: no verified line (out: $ST_OUT)"; fi
-if echo "$ST_OUT" | grep -qi "next steps"; then pass "S1: prints next steps"; else fail "S1: no next steps (out: $ST_OUT)"; fi
+if grep -q "verified" <<<"$ST_OUT"; then pass "S1: prints verification result"; else fail "S1: no verified line (out: $ST_OUT)"; fi
+if grep -qi "next steps" <<<"$ST_OUT"; then pass "S1: prints next steps"; else fail "S1: no next steps (out: $ST_OUT)"; fi
 rm -rf "$T"
 
 # ─── S2: 403 writes-disabled ⇒ flag message + rc 2 + no files ────────────────
@@ -109,7 +109,7 @@ echo "=== S2: 403 probe → UM_MCP_WRITE_ENABLED message, non-zero, no config ==
 T=$(mktemp -d)
 run_setup "$T" UM_TEST_PROBE_CODE=403 -- --endpoint http://pi:6337 --token tok
 if [ "$ST_RC" -eq 2 ]; then pass "S2: exit 2 (writes-disabled taxonomy rc)"; else fail "S2: exit $ST_RC (out: $ST_OUT)"; fi
-if echo "$ST_OUT" | grep -q "UM_MCP_WRITE_ENABLED"; then pass "S2: message names the flag"; else fail "S2: flag not named (out: $ST_OUT)"; fi
+if grep -q "UM_MCP_WRITE_ENABLED" <<<"$ST_OUT"; then pass "S2: message names the flag"; else fail "S2: flag not named (out: $ST_OUT)"; fi
 no_config_written "$T/home" "S2"
 rm -rf "$T"
 
@@ -119,7 +119,7 @@ echo "=== S3: dead endpoint → unreachable message, non-zero, no config ==="
 T=$(mktemp -d)
 run_setup "$T" UM_TEST_HEALTH_CODE=000 -- --endpoint http://dead:6335 --token tok
 if [ "$ST_RC" -eq 1 ]; then pass "S3: exit 1 (unreachable taxonomy rc)"; else fail "S3: exit $ST_RC (out: $ST_OUT)"; fi
-if echo "$ST_OUT" | grep -qi "unreachable"; then pass "S3: unreachable message"; else fail "S3: no unreachable message (out: $ST_OUT)"; fi
+if grep -qi "unreachable" <<<"$ST_OUT"; then pass "S3: unreachable message"; else fail "S3: no unreachable message (out: $ST_OUT)"; fi
 no_config_written "$T/home" "S3"
 rm -rf "$T"
 
@@ -129,8 +129,8 @@ echo "=== S4: 404 probe → server-too-old upgrade message, non-zero, no config 
 T=$(mktemp -d)
 run_setup "$T" UM_TEST_PROBE_CODE=404 -- --endpoint http://pi:6337 --token tok
 if [ "$ST_RC" -eq 4 ]; then pass "S4: exit 4 (server-too-old taxonomy rc)"; else fail "S4: exit $ST_RC (out: $ST_OUT)"; fi
-if echo "$ST_OUT" | grep -qi "too old" && echo "$ST_OUT" | grep -qi "upgrade"; then pass "S4: distinct upgrade message"; else fail "S4: wrong message (out: $ST_OUT)"; fi
-if ! echo "$ST_OUT" | grep -q "UM_MCP_WRITE_ENABLED"; then pass "S4: NOT conflated with writes-disabled"; else fail "S4: conflated with 403 branch"; fi
+if grep -qi "too old" <<<"$ST_OUT" && grep -qi "upgrade" <<<"$ST_OUT"; then pass "S4: distinct upgrade message"; else fail "S4: wrong message (out: $ST_OUT)"; fi
+if ! grep -q "UM_MCP_WRITE_ENABLED" <<<"$ST_OUT"; then pass "S4: NOT conflated with writes-disabled"; else fail "S4: conflated with 403 branch"; fi
 no_config_written "$T/home" "S4"
 rm -rf "$T"
 
@@ -147,7 +147,7 @@ mkdir -p "$T/home/.um"
 echo "old-token" > "$T/home/.um/auth-token"
 run_setup "$T" -- --endpoint http://localhost:6335 --token ''
 if [ "$(cat "$T/home/.um/auth-token" 2>/dev/null)" = "old-token" ]; then pass "S5b: pre-existing auth-token preserved on empty-token run"; else fail "S5b: auth-token clobbered"; fi
-if echo "$ST_OUT" | grep -qi "kept"; then pass "S5b: kept-note printed"; else fail "S5b: no kept-note (out: $ST_OUT)"; fi
+if grep -qi "kept" <<<"$ST_OUT"; then pass "S5b: kept-note printed"; else fail "S5b: no kept-note (out: $ST_OUT)"; fi
 rm -rf "$T"
 
 # ─── S6: env-driven non-interactive config ───────────────────────────────────
@@ -175,11 +175,11 @@ echo "=== S8: UM_SERVER_URL env differs → shadowing warning; matching → none
 T=$(mktemp -d)
 run_setup "$T" UM_SERVER_URL=http://old-local:6335 -- --endpoint http://pi:6337 --token tok
 if [ "$ST_RC" -eq 0 ]; then pass "S8: exit 0 (warning does not block)"; else fail "S8: exit $ST_RC (out: $ST_OUT)"; fi
-if echo "$ST_OUT" | grep -qi "shadow"; then pass "S8: shadowing warning printed"; else fail "S8: no shadowing warning (out: $ST_OUT)"; fi
+if grep -qi "shadow" <<<"$ST_OUT"; then pass "S8: shadowing warning printed"; else fail "S8: no shadowing warning (out: $ST_OUT)"; fi
 rm -rf "$T"
 T=$(mktemp -d)
 run_setup "$T" UM_SERVER_URL=http://pi:6337 -- --endpoint http://pi:6337 --token tok
-if ! echo "$ST_OUT" | grep -qi "shadow"; then pass "S8b: no warning when env matches written endpoint"; else fail "S8b: spurious shadowing warning (out: $ST_OUT)"; fi
+if ! grep -qi "shadow" <<<"$ST_OUT"; then pass "S8b: no warning when env matches written endpoint"; else fail "S8b: spurious shadowing warning (out: $ST_OUT)"; fi
 rm -rf "$T"
 
 # ─── S9: bad flag / missing value ⇒ usage error, no config ───────────────────
@@ -188,7 +188,7 @@ echo "=== S9: unknown arg → error + non-zero + no config ==="
 T=$(mktemp -d)
 run_setup "$T" -- --bogus
 if [ "$ST_RC" -ne 0 ]; then pass "S9: non-zero exit"; else fail "S9: expected non-zero"; fi
-if echo "$ST_OUT" | grep -qi "unknown argument"; then pass "S9: names the bad argument"; else fail "S9: no error message (out: $ST_OUT)"; fi
+if grep -qi "unknown argument" <<<"$ST_OUT"; then pass "S9: names the bad argument"; else fail "S9: no error message (out: $ST_OUT)"; fi
 no_config_written "$T/home" "S9"
 rm -rf "$T"
 
@@ -206,13 +206,13 @@ run_setup "$T" UM_TEST_REQUIRE_TOKEN=file-token -- --endpoint http://localhost:6
 if [ "$ST_RC" -eq 0 ]; then pass "S10: exit 0 with the file's token"; else fail "S10: exit $ST_RC (out: $ST_OUT)"; fi
 if [ -f "$T/home/.um/endpoint" ]; then pass "S10: endpoint written"; else fail "S10: endpoint not written"; fi
 if [ "$(cat "$T/home/.um/auth-token" 2>/dev/null)" = "file-token" ]; then pass "S10: token file unchanged"; else fail "S10: token file changed"; fi
-if echo "$ST_OUT" | grep -q "using the token in"; then pass "S10: says which token it used"; else fail "S10: no token-source note (out: $ST_OUT)"; fi
+if grep -q "using the token in" <<<"$ST_OUT"; then pass "S10: says which token it used"; else fail "S10: no token-source note (out: $ST_OUT)"; fi
 rm -rf "$T"
 # Control: the stub really rejects a wrong bearer, so S10 proves the file was sent.
 T=$(mktemp -d)
 mkdir -p "$T/home/.um"; echo "stale-token" > "$T/home/.um/auth-token"
 run_setup "$T" UM_TEST_REQUIRE_TOKEN=file-token -- --endpoint http://localhost:6335
-if [ "$ST_RC" -ne 0 ] && echo "$ST_OUT" | grep -q "401"; then pass "S10b: a stale file token still fails with 401"; else fail "S10b: expected a 401 failure (rc $ST_RC, out: $ST_OUT)"; fi
+if [ "$ST_RC" -ne 0 ] && grep -q "401" <<<"$ST_OUT"; then pass "S10b: a stale file token still fails with 401"; else fail "S10b: expected a 401 failure (rc $ST_RC, out: $ST_OUT)"; fi
 rm -rf "$T"
 
 # ─── Summary ─────────────────────────────────────────────────────────────────
