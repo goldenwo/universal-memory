@@ -105,7 +105,7 @@ out=$(run_hook UM_COMPOSE_DIR="$COMPOSE_DIR")
 rc=$?
 if [ "$rc" -eq 0 ]; then pass "T3-exit-0"; else fail "T3-exit-0 (rc=$rc)"; fi
 if [ "$(docker_calls)" = "0" ]; then pass "T3-no-docker"; else fail "T3-no-docker: $(cat "$DOCKER_LOG" 2>/dev/null)"; fi
-if echo "$out" | grep -qi "remote"; then
+if grep -qi "remote" <<<"$out"; then
   pass "T3-remote-diagnostic"
 else
   fail "T3-remote-diagnostic: $out"
@@ -119,7 +119,7 @@ out=$(run_hook UM_SERVER_URL="http://localhost:6335" UM_COMPOSE_DIR="$COMPOSE_DI
 rc=$?
 if [ "$rc" -eq 0 ]; then pass "T4-exit-0"; else fail "T4-exit-0 (rc=$rc)"; fi
 if [ "$(docker_calls)" = "1" ]; then pass "T4-compose-up-once"; else fail "T4-compose-up-once: $(cat "$DOCKER_LOG" 2>/dev/null)"; fi
-if echo "$out" | grep -q "started"; then
+if grep -q "started" <<<"$out"; then
   pass "T4-reports-started"
 else
   fail "T4-reports-started: $out"

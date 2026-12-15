@@ -103,8 +103,7 @@ _sanitize_title() {
   # Reject Unicode bidi-override codepoints (CVE-2021-42574 "Trojan Source").
   # UTF-8 bytes:  U+061C → \xD8\x9C ; U+202A-202E → \xE2\x80[\xAA-\xAE] ;
   #              U+2066-2069 → \xE2\x81[\xA6-\xA9].
-  if printf '%s' "$raw" \
-       | LC_ALL=C grep -qE $'\xD8\x9C|\xE2\x80[\xAA-\xAE]|\xE2\x81[\xA6-\xA9]'
+  if LC_ALL=C grep -qE $'\xD8\x9C|\xE2\x80[\xAA-\xAE]|\xE2\x81[\xA6-\xA9]' <<<"$raw"
   then
     _LAST_ERR="title contains disallowed bidi-override codepoint; remove and retry"
     return 1

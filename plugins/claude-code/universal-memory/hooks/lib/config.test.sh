@@ -67,7 +67,7 @@ _um_load_config "$tmp/bad" 2>/dev/null
 if [ "${VALID:-}" = "ok" ] && [ "${ALSO_VALID:-}" = "also_ok" ]; then pass T6a-continue-after-invalid; else fail T6a-continue; fi
 # T6b: call in subshell to capture warning text
 out=$(_um_load_config "$tmp/bad" 2>&1 >/dev/null)
-if echo "$out" | grep -q "unparseable config line"; then pass T6b-warning-emitted; else fail T6b-warning; fi
+if grep -q "unparseable config line" <<<"$out"; then pass T6b-warning-emitted; else fail T6b-warning; fi
 
 # T7: missing file returns 0
 if _um_load_config "/nonexistent/path/config"; then pass T7-missing-file-ok; else fail T7-missing-file; fi

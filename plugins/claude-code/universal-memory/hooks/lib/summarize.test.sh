@@ -396,7 +396,7 @@ A3_1_OUT=$(FAKE_CLAUDE_ARGS="$A3_1_TMP/args" \
   PATH="$A3_1_TMP/bin:$PATH" UM_SUMMARIZER=claude-agent-sdk \
   bash "$SUMMARIZE" <<< "$LONG_TRANSCRIPT" 2>&1)
 
-if echo "$A3_1_OUT" | grep -q "Claude-summarized"; then
+if grep -q "Claude-summarized" <<<"$A3_1_OUT"; then
   pass "A3.1: canned claude response returned on stdout"
 else
   fail "A3.1: claude output not returned (got: $A3_1_OUT)"
@@ -439,12 +439,12 @@ A3_2_OUT=$(PATH="$A3_2_TMP/bin:$(path_without_claude)" UM_SUMMARIZER=claude-agen
   UM_OPENAI_API_KEY=sk-fake \
   bash "$SUMMARIZE" <<< "$LONG_TRANSCRIPT" 2>&1) || true
 
-if echo "$A3_2_OUT" | grep -qi "requires.*claude.*in path\|falling back to openai"; then
+if grep -qi "requires.*claude.*in path\|falling back to openai" <<<"$A3_2_OUT"; then
   pass "A3.2: warns when claude CLI missing"
 else
   fail "A3.2: no warning about missing claude CLI (got: $A3_2_OUT)"
 fi
-if echo "$A3_2_OUT" | grep -q "Openai-fallback-when-no-claude"; then
+if grep -q "Openai-fallback-when-no-claude" <<<"$A3_2_OUT"; then
   pass "A3.2: openai fallback actually ran"
 else
   fail "A3.2: openai fallback did not run (got: $A3_2_OUT)"
@@ -494,17 +494,17 @@ A3_3_OUT=$(FAKE_CURL_ARGS="$tmp/args" FAKE_CURL_RESPONSE="$tmp/response.json" \
   PATH="$tmp/bin:$(path_without_claude)" UM_SUMMARIZER=claude-agent-sdk UM_OPENAI_API_KEY=sk-fake \
   bash "$SUMMARIZE" <<< "$LONG_TRANSCRIPT" 2>&1) || true
 
-if echo "$A3_3_OUT" | grep -q "claude -p failed\|exit 1"; then
+if grep -q "claude -p failed\|exit 1" <<<"$A3_3_OUT"; then
   pass "A3.3: warns on non-zero claude exit"
 else
   fail "A3.3: no warning about claude failure (got: $A3_3_OUT)"
 fi
-if echo "$A3_3_OUT" | grep -q "openai-recovered-after-claude-error"; then
+if grep -q "openai-recovered-after-claude-error" <<<"$A3_3_OUT"; then
   pass "A3.3: openai fallback ran after claude failure"
 else
   fail "A3.3: openai fallback did not run (got: $A3_3_OUT)"
 fi
-if ! echo "$A3_3_OUT" | grep -q "partial output before failure"; then
+if ! grep -q "partial output before failure" <<<"$A3_3_OUT"; then
   pass "A3.3: partial claude output not leaked to stdout as summary"
 else
   fail "A3.3: partial output leaked (claude exit was non-zero but output emitted)"
@@ -563,7 +563,7 @@ else
 fi
 
 # Secondary: confirm summarize.sh returned the mock summary (not a fallback path)
-if echo "$B3_2_OUT" | grep -q "B3.2 mock summary"; then
+if grep -q "B3.2 mock summary" <<<"$B3_2_OUT"; then
   pass "B3.2: mock claude output returned (claude-agent-sdk path ran, no openai fallback)"
 else
   fail "B3.2: mock claude output not present — openai fallback may have run instead (got: $B3_2_OUT)"
