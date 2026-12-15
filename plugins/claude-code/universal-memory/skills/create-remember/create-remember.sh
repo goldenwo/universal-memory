@@ -63,8 +63,7 @@ _sanitize_text() {
   # (sourced); when cmd_remember calls _sanitize_text via $(...) command
   # substitution, the subshell's _LAST_ERR mutation does not propagate to
   # the parent. cmd_remember captures stderr to recover the message.
-  if printf '%s' "$raw" \
-       | LC_ALL=C grep -qE $'\xD8\x9C|\xE2\x80[\xAA-\xAE]|\xE2\x81[\xA6-\xA9]'
+  if LC_ALL=C grep -qE $'\xD8\x9C|\xE2\x80[\xAA-\xAE]|\xE2\x81[\xA6-\xA9]' <<<"$raw"
   then
     _LAST_ERR="text contains disallowed bidi-override codepoint; remove and retry"
     printf '%s\n' "$_LAST_ERR" >&2

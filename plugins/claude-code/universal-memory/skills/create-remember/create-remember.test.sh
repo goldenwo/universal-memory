@@ -94,6 +94,14 @@ out=$(_sanitize_text "$(printf 'foo\xE2\x81\xA6bar')" 2>/dev/null)
 rc=$?
 assert_rc "_sanitize_text rejects U+2066 rc=1" "1" "$rc"
 
+# Bidi U+202E on the first line of a long text — must still REJECT. A pipe into
+# grep -q under pipefail lost the match once the text outgrew the pipe's buffer.
+long_tail=$(head -c 400000 /dev/zero | tr '\0' 'x')
+out=$(_sanitize_text "$(printf 'foo\xE2\x80\xAEbar')
+$long_tail" 2>/dev/null)
+rc=$?
+assert_rc "_sanitize_text rejects U+202E in a long text rc=1" "1" "$rc"
+
 t4=$(_sanitize_text $'foo\nbar')
 assert_eq "_sanitize_text newline-to-space" "foo bar" "$t4"
 

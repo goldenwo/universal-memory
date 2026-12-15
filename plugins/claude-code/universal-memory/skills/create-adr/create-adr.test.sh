@@ -91,6 +91,14 @@ out=$(_sanitize_title "$(printf 'foo\xE2\x81\xA6bar')" 2>/dev/null)
 rc=$?
 assert_rc "_sanitize_title rejects U+2066 rc=1" "1" "$rc"
 
+# Bidi U+202E on the first line of a long title — must still reject. A pipe into
+# grep -q under pipefail lost the match once the text outgrew the pipe's buffer.
+long_tail=$(head -c 400000 /dev/zero | tr '\0' 'x')
+out=$(_sanitize_title "$(printf 'foo\xE2\x80\xAEbar')
+$long_tail" 2>/dev/null)
+rc=$?
+assert_rc "_sanitize_title rejects U+202E in a long title rc=1" "1" "$rc"
+
 # LRM U+200E (\xE2\x80\x8E) is benign — should pass through.
 t5=$(_sanitize_title "$(printf 'foo\xE2\x80\x8Ebar')")
 # After sanitization, the LRM byte sequence is preserved (we strip only

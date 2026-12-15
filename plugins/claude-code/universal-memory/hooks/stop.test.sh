@@ -1226,7 +1226,7 @@ echo "=== S27: SHAPE tripwire under set -u ==="
 # relative to itself (stop.sh sources via its own dirname).
 STUB_TREE="$TMPDIR_ROOT/stub_hooks"
 rm -rf "$STUB_TREE"; mkdir -p "$STUB_TREE"
-cp -r "$SCRIPT_DIR/lib" "$STUB_TREE/lib"
+cp -R "$SCRIPT_DIR/lib" "$STUB_TREE/lib"
 STOP_STUBBED="$STUB_TREE/stop.sh"
 sed 's/print("EMPTY\\t%s" % shape)/pass/' "$STOP" > "$STOP_STUBBED"
 if cmp -s "$STOP" "$STOP_STUBBED"; then
