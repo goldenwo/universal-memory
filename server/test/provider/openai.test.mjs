@@ -55,6 +55,19 @@ test('embedderConfig emits mem0 block from env', () => {
   assert.equal(cfg.config.apiKey, 'sk-x');
 });
 
+test('embedderConfig states the configured model\'s own vector size', () => {
+  const dims = (env) => openai.embedderConfig(env).config.embeddingDims;
+  assert.equal(dims({ UM_EMBEDDING_MODEL: 'text-embedding-3-large' }), 3072);
+  // Every existing collection was made at this size.
+  assert.equal(dims({ UM_EMBEDDING_MODEL: 'text-embedding-3-small' }), 1536);
+  assert.equal(dims({ UM_EMBEDDING_MODEL: '' }), 1536);
+  assert.equal(dims({}), 1536);
+});
+
+test('embedderConfig always states a size: without one mem0 measures it with a paid call', () => {
+  assert.equal(openai.embedderConfig({ UM_EMBEDDING_MODEL: 'not-listed' }).config.embeddingDims, 1536);
+});
+
 test('factsLlmConfig emits mem0 llm block from env', () => {
   const cfg = openai.factsLlmConfig({ UM_FACTS_MODEL: 'gpt-4.1-nano-2025-04-14', OPENAI_API_KEY: 'sk-x' });
   assert.equal(cfg.provider, 'openai');
@@ -126,6 +139,11 @@ test('embed UM_TEST_MOCK_SDK=1 short-circuits to canned vector', async () => {
   const result = await openai.embed('any text', { env: { UM_TEST_MOCK_SDK: '1' }, model: 'text-embedding-3-small' });
   assert.equal(result.vector.length, 1536);  // openai default dim
   assert.deepEqual(result.usage, { tokensIn: 5, tokensOut: 0 });
+});
+
+test('embed UM_TEST_MOCK_SDK=1 returns the size embedderConfig states for the same model', async () => {
+  const result = await openai.embed('any text', { env: { UM_TEST_MOCK_SDK: '1' }, model: 'text-embedding-3-large' });
+  assert.equal(result.vector.length, 3072);
 });
 
 test('embed without client and without key throws ProviderError PROVIDER_CONFIG', async () => {

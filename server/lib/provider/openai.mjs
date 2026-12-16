@@ -15,10 +15,13 @@
 
 import { ProviderError } from './errors.mjs';
 import { FACTS_SYSTEM_PROMPT } from './facts-prompt.mjs';
+import { priceFor } from '../pricing.mjs';
 
 export const providerName = 'openai';
 
 export const supports = { embeddings: true, summarizer: true, facts: true };
+
+const DEFAULT_EMBEDDING_MODEL = 'text-embedding-3-small';
 
 export const defaults = {
   // Model migration Phase B, each measured on its own model (none carried over by name):
@@ -31,10 +34,15 @@ export const defaults = {
   summarizerModel: 'gpt-6-luna',
   summarizerEffort: 'low',
   judgeThreshold: 0.85,
-  embeddingModel: 'text-embedding-3-small',
-  embeddingDim: 1536,
+  embeddingModel: DEFAULT_EMBEDDING_MODEL,
+  embeddingDim: priceFor(providerName, DEFAULT_EMBEDDING_MODEL).dim,
   factsModel: 'gpt-6-luna',
 };
+
+// The pricing table is the one place that lists vector sizes. A model it does not list still
+// gets a stated size (the default's): without one mem0 would measure the model with a paid call,
+// and the boot guard refuses an unlisted model anyway.
+const embeddingDimOf = (model) => priceFor(providerName, model).dim ?? defaults.embeddingDim;
 
 export const requires = ['UM_OPENAI_API_KEY', 'OPENAI_API_KEY'];
 
@@ -50,17 +58,18 @@ export function validateKeyFormat(key) {
 }
 
 export function embedderConfig(env) {
+  const model = env.UM_EMBEDDING_MODEL || defaults.embeddingModel;
   return {
     provider: 'openai',
     config: {
-      model: env.UM_EMBEDDING_MODEL || defaults.embeddingModel,
+      model,
       apiKey: resolveApiKey(env),
       // Pre-set the dimension so mem0 doesn't make an embed API call at
       // boot to auto-detect it (which would require a valid key + working
-      // upstream). Each provider knows its own default dim — this is the
-      // documented opt-out per mem0's "Please set 'embeddingDims' in
-      // embedder.config explicitly" error.
-      embeddingDims: defaults.embeddingDim,
+      // upstream) — the documented opt-out per mem0's "Please set
+      // 'embeddingDims' in embedder.config explicitly" error. mem0 creates the
+      // collection at this size, so it must be the configured model's own.
+      embeddingDims: embeddingDimOf(model),
     },
   };
 }
@@ -342,7 +351,7 @@ export async function embed(text, opts = {}) {
   const { client: providedClient, env = process.env, model = defaults.embeddingModel } = opts;
   if (env.UM_TEST_MOCK_SDK === '1') {
     return {
-      vector: new Array(defaults.embeddingDim).fill(0),
+      vector: new Array(embeddingDimOf(model)).fill(0),
       usage: { tokensIn: 5, tokensOut: 0 },
     };
   }

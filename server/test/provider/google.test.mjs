@@ -122,6 +122,22 @@ test('embed calls injected client and returns { vector, usage }', async () => {
   assert.equal(result.usage.tokensIn, 0);  // google embed API doesn't return tokenCount on every model
 });
 
+test('embedderConfig states the configured model\'s own vector size', () => {
+  const dims = (env) => google.embedderConfig(env).config.embeddingDims;
+  assert.equal(dims({ UM_EMBEDDING_MODEL: 'text-embedding-004' }), 768);
+  assert.equal(dims({ UM_EMBEDDING_MODEL: 'gemini-embedding-2' }), 3072);
+  assert.equal(dims({}), 3072);
+});
+
+test('embedderConfig always states a size: without one mem0 measures it with a paid call', () => {
+  assert.equal(google.embedderConfig({ UM_EMBEDDING_MODEL: 'not-listed' }).config.embeddingDims, 3072);
+});
+
+test('embed UM_TEST_MOCK_SDK=1 returns the size embedderConfig states for the same model', async () => {
+  const result = await google.embed('text', { env: { UM_TEST_MOCK_SDK: '1' }, model: 'text-embedding-004' });
+  assert.equal(result.vector.length, 768);
+});
+
 test('embed UM_TEST_MOCK_SDK=1 short-circuits to canned vector', async () => {
   const result = await google.embed('text', { env: { UM_TEST_MOCK_SDK: '1' } });
   assert.equal(result.vector.length, google.defaults.embeddingDim);  // google default dim (3072 for gemini-embedding-2)
