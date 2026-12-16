@@ -16,6 +16,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initMemoryWithGuard, initMemory } from '../mem0-mcp-http.mjs';
+import { compareStamp } from '../lib/embedding-stamp.mjs';
 
 test('null stamp branch: writes stamp + emits LEGACY_COLLECTION_STAMPED warn + runs verifyDim', async () => {
   const stubMemory = {};
@@ -204,6 +205,73 @@ test('I3: undefined registry dim → fatal PRICING_REGISTRY_DIM_MISSING + exit(1
   assert.match(fatal[2], /pricing registry has no dim/i, 'message must mention pricing registry');
   assert.ok(!calls.some((c) => c[0] === 'write'), 'stamp.write must NOT run');
   assert.ok(!calls.some((c) => c[0] === 'verifyDim'), 'verifyDim must NOT run');
+});
+
+// A stamp client + log that record what the guard did; `memory` as mem0 leaves it after init,
+// with the size it created the collection at.
+function guardProbe(stored = null) {
+  const calls = [];
+  return {
+    calls,
+    names: () => calls.map((c) => c[0]),
+    memoryOfSize: (dimension) => ({ config: { vectorStore: { config: { dimension } } } }),
+    deps: {
+      stamp: {
+        read: async () => { calls.push(['read']); return stored; },
+        write: async (s) => calls.push(['write', s]),
+        verifyDim: async ({ dim }) => calls.push(['verifyDim', dim]),
+        compare: compareStamp,
+      },
+      log: { info: () => {}, warn: () => {}, fatal: (obj, msg) => calls.push(['fatal', obj.code, msg]) },
+      exit: () => { throw new Error('process.exit'); },
+    },
+  };
+}
+
+test('self-hosted provider: the stamp takes the size mem0 measured, not a size from the pricing table', async () => {
+  const p = guardProbe();
+  await initMemoryWithGuard({
+    ...p.deps, memory: p.memoryOfSize(384),
+    env: { UM_EMBEDDING_PROVIDER: 'ollama', UM_EMBEDDING_MODEL: 'all-minilm' },
+  });
+  assert.deepEqual(p.calls, [
+    ['read'],
+    ['write', { provider: 'ollama', model: 'all-minilm', dim: 384 }],
+    ['verifyDim', 384],
+  ]);
+});
+
+test('self-hosted provider: a model that now has another size than the stamp records → mismatch, no boot', async () => {
+  const p = guardProbe({ provider: 'ollama', model: 'my-embed', dim: 1024 });
+  await assert.rejects(() => initMemoryWithGuard({
+    ...p.deps, memory: p.memoryOfSize(384),
+    env: { UM_EMBEDDING_PROVIDER: 'ollama', UM_EMBEDDING_MODEL: 'my-embed' },
+  }), /process\.exit/);
+  assert.deepEqual(p.names(), ['read', 'fatal']);
+  assert.equal(p.calls[1][1], 'EMBEDDING_STAMP_MISMATCH');
+});
+
+for (const size of [undefined, 0, NaN, '768']) {
+  test(`self-hosted provider: measured size ${JSON.stringify(size) ?? size} is no size → fatal before the stamp is read`, async () => {
+    const p = guardProbe();
+    await assert.rejects(() => initMemoryWithGuard({
+      ...p.deps, memory: p.memoryOfSize(size),
+      env: { UM_EMBEDDING_PROVIDER: 'ollama' },
+    }), /process\.exit/);
+    assert.deepEqual(p.names(), ['fatal']);
+    assert.equal(p.calls[0][1], 'EMBEDDING_DIM_UNMEASURED');
+    assert.match(p.calls[0][2], /ollama\/nomic-embed-text/);
+  });
+}
+
+test('paid provider missing from the pricing table is refused even when mem0 has a size', async () => {
+  const p = guardProbe();
+  await assert.rejects(() => initMemoryWithGuard({
+    ...p.deps, memory: p.memoryOfSize(1536),
+    env: { UM_EMBEDDING_PROVIDER: 'openai', UM_EMBEDDING_MODEL: 'text-embedding-not-listed' },
+  }), /process\.exit/);
+  assert.deepEqual(p.names(), ['fatal']);
+  assert.equal(p.calls[0][1], 'PRICING_REGISTRY_DIM_MISSING');
 });
 
 // Live smoke test — confirms the no-arg `initMemory()` wrapper still constructs and

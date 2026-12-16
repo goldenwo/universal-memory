@@ -38,6 +38,15 @@ test('embedderConfig emits mem0 block with baseURL from env or default', () => {
   assert.equal(cfg2.config.baseURL, 'http://192.168.1.100:11434');
 });
 
+test('embedderConfig leaves the vector size out, so mem0 measures the model that is really there', () => {
+  assert.equal('embeddingDims' in ollama.embedderConfig({}).config, false);
+  assert.equal('embeddingDims' in ollama.embedderConfig({ UM_EMBEDDING_MODEL: 'mxbai-embed-large' }).config, false);
+});
+
+test('embedderConfig under UM_TEST_MOCK_SDK=1 states the size the mock embed() returns (nothing to measure)', () => {
+  assert.equal(ollama.embedderConfig({ UM_TEST_MOCK_SDK: '1' }).config.embeddingDims, 768);
+});
+
 test('factsLlmConfig emits mem0 llm block with baseURL', () => {
   const env = { UM_FACTS_MODEL: 'llama3', OLLAMA_HOST: 'http://localhost:11434' };
   const cfg = ollama.factsLlmConfig(env);

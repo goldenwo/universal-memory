@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EMBEDDING_BACKENDS, getEmbedderConfig, embed } from '../lib/embed.mjs';
+import { EMBEDDING_BACKENDS, getEmbedderConfig, expectedEmbeddingDim, embed } from '../lib/embed.mjs';
 import { providers } from '../lib/provider/registry.mjs';
 
 test('EMBEDDING_BACKENDS contains every provider with supports.embeddings===true', () => {
@@ -38,6 +38,24 @@ for (const name of Object.keys(EMBEDDING_BACKENDS)) {
     assert.equal(typeof cfg.config, 'object');
   });
 }
+
+test('expectedEmbeddingDim: a listed model takes the pricing table size and is never measured', async () => {
+  const measure = () => assert.fail('a listed model must not be measured');
+  assert.equal(await expectedEmbeddingDim({ provider: 'openai', model: 'text-embedding-3-small', measure }), 1536);
+});
+
+test('expectedEmbeddingDim: an unlisted model of a paid or unknown provider has no size and is never measured', async () => {
+  const measure = () => assert.fail('only a self-hosted provider may be measured');
+  for (const [provider, model] of [['openai', 'not-listed'], ['google', 'not-listed'], ['anthropic', 'claude-haiku-4-5-20251001'], ['nope', 'x']]) {
+    assert.equal(await expectedEmbeddingDim({ provider, model, measure }), undefined, `${provider}/${model}`);
+  }
+});
+
+test('expectedEmbeddingDim: a self-hosted model is measured; only a positive whole number is a size', async () => {
+  const sized = (size) => expectedEmbeddingDim({ provider: 'ollama', model: 'any', measure: async () => size });
+  assert.equal(await sized(1024), 1024);
+  for (const bad of [undefined, null, 0, -1, 1.5, NaN, '1024']) assert.equal(await sized(bad), undefined, String(bad));
+});
 
 test('embed() routes to provider.embed, returns provider+model, emits um_provider_* metrics', async () => {
   const captured = [];

@@ -3514,16 +3514,11 @@ else
 	boot_rc=0
 	test_boot_with_provider openai      || boot_rc=1   # baseline (existing)
 	test_boot_with_provider google      || boot_rc=1   # tests google-embed + google-summ + google-facts
-	# Ollama needs a real daemon for mem0's "ensure model exists" probe at
-	# init — UM_TEST_MOCK_SDK only short-circuits *Invoke functions, not
-	# mem0's internal ollama-init calls. Probe before testing so CI without
-	# ollama (the default) skips with a clear message instead of a generic
-	# boot-failure log dump.
-	if curl -fsS --max-time 2 "${OLLAMA_HOST:-http://localhost:11434}/api/tags" >/dev/null 2>&1; then
-		test_boot_with_provider ollama || boot_rc=1   # tests ollama-embed + ollama-summ + ollama-facts
-	else
-		echo "== smoke: boot with ollama SKIPPED (no daemon at ${OLLAMA_HOST:-http://localhost:11434}) =="
-	fi
+	# No daemon needed: mem0's "ensure model exists" calls fail in the log and
+	# nothing waits for them, and under the mock the embedder states its size so
+	# nothing is measured. This used to skip without a daemon, which is how a
+	# server that could not boot on Ollama passed CI.
+	test_boot_with_provider ollama      || boot_rc=1   # tests ollama-embed + ollama-summ + ollama-facts
 	# anthropic only for summarizer + facts (separately, with embedding=openai
 	# — anthropic doesn't expose an embeddings API per spec §3.2)
 	test_boot_with_provider anthropic-mixed openai anthropic anthropic || boot_rc=1
