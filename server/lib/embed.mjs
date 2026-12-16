@@ -49,7 +49,7 @@ export function getEmbedderConfig(env) {
  */
 export async function expectedEmbeddingDim({ provider, model, measure }) {
   const listed = priceFor(provider, model).dim;
-  if (listed !== undefined) return listed;
+  if (isVectorSize(listed)) return listed;
   if (!providers[provider]?.defaults?.skipModelValidation) return undefined;
   const size = await measure();
   return isVectorSize(size) ? size : undefined;
