@@ -113,6 +113,17 @@ test('resolveTargetDim: refuses before any work when the size cannot be known', 
   );
 });
 
+test('resolveTargetDim: a probe that fails names the model and keeps the cause', async () => {
+  const down = new TypeError('fetch failed');
+  await assert.rejects(
+    () => resolveTargetDim({
+      env: { UM_EMBEDDING_PROVIDER: 'ollama', UM_EMBEDDING_MODEL: 'all-minilm' },
+      memory: { embedder: { embed: async () => { throw down; } } },
+    }),
+    (err) => /could not measure the vector size of ollama\/all-minilm: fetch failed/.test(err.message) && err.cause === down,
+  );
+});
+
 test('toDim (the size runReindex resolved) is the shape the checkpoint records when pricing lists none', async () => {
   const writes = [];
   const r = await runPhase1Validate({

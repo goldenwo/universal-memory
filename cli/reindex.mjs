@@ -118,7 +118,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ProviderError } from '../server/lib/provider/errors.mjs';
 import { umAdd } from '../server/lib/add.mjs';
-import { embed, expectedEmbeddingDim } from '../server/lib/embed.mjs';
+import { embed, expectedEmbeddingDim, getEmbedderConfig } from '../server/lib/embed.mjs';
 import { readStamp, writeStamp } from '../server/lib/embedding-stamp.mjs';
 import { umGetAll, FULL_SCAN_LIMIT } from '../server/lib/mem0-read.mjs';
 import { getRealClient } from '../server/lib/qdrant-client-resolver.mjs';
@@ -127,7 +127,7 @@ import { parseFrontmatter } from '../server/lib/frontmatter.mjs';
 import { resolveHistoryDbPath } from '../server/lib/history-db-path.mjs';
 import { indexRecord } from '../server/lib/index-record.mjs';
 import { createCollections, memoryAt } from './lib/collections.mjs';
-import { runPhase4Stamp, runPhase5Swap, runPhase6Verify } from './lib/swap.mjs';
+import { assertShapeHasDim, runPhase4Stamp, runPhase5Swap, runPhase6Verify } from './lib/swap.mjs';
 import { runPhase7Report } from './lib/archive.mjs';
 
 const SCHEMA_VERSION = 1;
@@ -320,7 +320,17 @@ export async function resolveTargetDim({ env, memory }) {
   const dim = await expectedEmbeddingDim({
     provider,
     model,
-    measure: async () => (await memory.embedder.embed('_um_dim_probe'))?.length,
+    measure: async () => {
+      try {
+        return (await memory.embedder.embed('_um_dim_probe'))?.length;
+      } catch (err) {
+        throw new Error(
+          `could not measure the vector size of ${provider}/${model}: ${err.message}. ` +
+          'Check that the provider is running and that UM_EMBEDDING_MODEL names an embedding model',
+          { cause: err },
+        );
+      }
+    },
   });
   if (dim === undefined) {
     throw new Error(
@@ -328,7 +338,21 @@ export async function resolveTargetDim({ env, memory }) {
       'Check UM_EMBEDDING_MODEL, or add the model to server/lib/pricing.mjs',
     );
   }
+  requireServerSize({ env, provider, model, dim });
   return dim;
+}
+
+/**
+ * Refuses a size the server would not open the collection at. The provider config states one for
+ * every provider that is not measured, and mem0 holds the collection to it.
+ */
+function requireServerSize({ env, provider, model, dim }) {
+  const stated = getEmbedderConfig(env).config.embeddingDims;
+  if (stated === undefined || stated === dim) return;
+  throw new Error(
+    `the server opens its collection with vectors of size ${stated}, but the size recorded for ` +
+    `${provider}/${model} is ${dim}: it would not start on the result. Nothing was changed`,
+  );
 }
 
 /**
@@ -849,7 +873,6 @@ export { runPhase4Stamp, runPhase5Swap, runPhase6Verify, runPhase7Report };
  */
 export async function createMemoryInstance({ env, collection }) {
   const { Memory } = await import('../server/lib/mem0.mjs');
-  const { getEmbedderConfig } = await import('../server/lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../server/lib/facts.mjs');
   return new Memory({
     version: 'v1.1',
@@ -1013,15 +1036,17 @@ export async function runReindex(opts) {
       io.stderr.write('[reindex] --resume passed but no checkpoint found; nothing to resume\n');
       return { exitCode: 1, message: 'no checkpoint to resume from' };
     }
+    assertShapeHasDim(state.to); // now, not at phase 4: everything is re-embedded in between
     io.stdout.write(`[reindex] resuming from checkpoint (phase_completed=${state.phase_completed})\n`);
     const { to } = state;
-    if (to?.provider !== env.UM_EMBEDDING_PROVIDER || to?.model !== env.UM_EMBEDDING_MODEL) {
+    if (to.provider !== env.UM_EMBEDDING_PROVIDER || to.model !== env.UM_EMBEDDING_MODEL) {
       throw new Error(
-        `the checkpoint is for ${to?.provider}/${to?.model}, but the environment names ` +
+        `the checkpoint is for ${to.provider}/${to.model}, but the environment names ` +
         `${env.UM_EMBEDDING_PROVIDER}/${env.UM_EMBEDDING_MODEL}; set it back, or run without --resume to start over`,
       );
     }
-    if (to.dim == null || (state.phase_completed >= 2 && state.phase_completed < 5 && !state.fingerprint)) {
+    requireServerSize({ env, ...to });
+    if (state.phase_completed >= 2 && state.phase_completed < 5 && !state.fingerprint) {
       throw new Error('the checkpoint is from a version that could not finish a reindex; run again without --resume to start over');
     }
   }

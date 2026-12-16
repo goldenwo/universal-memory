@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EMBEDDING_BACKENDS, getEmbedderConfig, expectedEmbeddingDim, embed } from '../lib/embed.mjs';
 import { providers } from '../lib/provider/registry.mjs';
+import { PRICING } from '../lib/pricing.mjs';
 
 test('EMBEDDING_BACKENDS contains every provider with supports.embeddings===true', () => {
   for (const [name, p] of Object.entries(providers)) {
@@ -42,6 +43,15 @@ for (const name of Object.keys(EMBEDDING_BACKENDS)) {
 test('expectedEmbeddingDim: a listed model takes the pricing table size and is never measured', async () => {
   const measure = () => assert.fail('a listed model must not be measured');
   assert.equal(await expectedEmbeddingDim({ provider: 'openai', model: 'text-embedding-3-small', measure }), 1536);
+});
+
+test('expectedEmbeddingDim: a pricing table entry whose dim is not a size counts as no size', async (t) => {
+  const measure = () => assert.fail('a paid provider must not be measured');
+  t.after(() => { delete PRICING.openai.models['bad-entry']; });
+  for (const dim of [null, 0, -1, 1.5, NaN, '1536']) {
+    PRICING.openai.models['bad-entry'] = { dim };
+    assert.equal(await expectedEmbeddingDim({ provider: 'openai', model: 'bad-entry', measure }), undefined, String(dim));
+  }
 });
 
 test('expectedEmbeddingDim: an unlisted model of a paid or unknown provider has no size and is never measured', async () => {

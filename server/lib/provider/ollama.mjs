@@ -28,7 +28,9 @@ export const defaults = {
   factsModel: 'llama3',
   // Adv-5: ollama-class providers (user-managed local model pulls) are exempt
   // from PRICING-driven model-existence validation. Future LM Studio / llama.cpp
-  // / vllm modules can opt in by declaring this same flag.
+  // / vllm modules can opt in by declaring this same flag. It also means the
+  // vector size is measured (expectedEmbeddingDim in embed.mjs), so
+  // embedderConfig must not state embeddingDims: mem0 would take that instead.
   skipModelValidation: true,
 };
 
