@@ -9,6 +9,15 @@
 // The split was pure refactor — see git log for the v0.8 G2 history if a
 // behavioral question surfaces.
 
+/** Refuses a `{ provider, model, dim }` without a size: the server would not start on its stamp. */
+export function assertShapeHasDim(shape) {
+  if (shape?.dim == null) {
+    throw new Error(
+      'refusing to write an embedding stamp with no vector size; this checkpoint predates size measurement, start over without --resume',
+    );
+  }
+}
+
 /**
  * Phase 4 (stamp) — write the new embedding stamp into the NEW Qdrant
  * collection BEFORE the alias swap (spec §6.3, Round-4 Adv-1 ordering).
@@ -55,11 +64,7 @@ export async function runPhase4Stamp({
   state,
   checkpoint,
 }) {
-  if (newStampShape?.dim == null) {
-    throw new Error(
-      'refusing to write an embedding stamp with no vector size; this checkpoint predates size measurement, start over without --resume',
-    );
-  }
+  assertShapeHasDim(newStampShape);
   // Write the stamp into the NEW collection. Per spec §6.3 ordering, this
   // MUST complete before phase 5's alias swap so the new collection is
   // self-describing the moment readers can reach it.

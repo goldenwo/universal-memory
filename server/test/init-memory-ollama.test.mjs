@@ -11,101 +11,12 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
 import { initMemory } from '../mem0-mcp-http.mjs';
-import { tempDir } from './helpers/tmpdir.mjs';
-
-const OLLAMA = 'http://ollama.test:11434';
-const QDRANT = 'http://qdrant.test:6333';
-
-const json = (body, status = 200) => new Response(JSON.stringify(body), {
-  status, headers: { 'content-type': 'application/json' },
-});
-
-/** An Ollama daemon whose library holds `models` ({ name: vector size }); `pulled` are on disk. */
-function fakeOllama({ models, pulled = Object.keys(models) }) {
-  const onDisk = new Set(pulled);
-  const vector = (model) => new Array(models[model]).fill(0.5);
-  return async (pathname, body) => {
-    if (pathname === '/api/tags') return json({ models: [...onDisk].map((m) => ({ name: `${m}:latest` })) });
-    if (pathname === '/api/pull') {
-      onDisk.add(body.model ?? body.name); // the ollama client sends the older `name`
-      return json({ status: 'success' });
-    }
-    if (!onDisk.has(body?.model)) return json({ error: `model "${body?.model}" not found` }, 404);
-    if (pathname === '/api/embed') return json({ embeddings: [vector(body.model)] });
-    if (pathname === '/api/embeddings') return json({ embedding: vector(body.model) });
-    return json({ error: `unexpected ${pathname}` }, 500);
-  };
-}
-
-/** The part of Qdrant a boot uses. Like the real one, it refuses a vector of the wrong size. */
-function fakeQdrant() {
-  const collections = new Map();
-  const handle = async (method, pathname, body) => {
-    const [, root, name, ...rest] = pathname.split('/');
-    if (root !== 'collections') return json({ title: 'qdrant', version: '1.18.0' });
-    const ok = (result) => json({ result, status: 'ok', time: 0 });
-    const fail = (status, error) => json({ status: { error }, time: 0 }, status);
-    const op = rest.join('/');
-    const held = collections.get(name);
-    if (op === '' && method === 'PUT') {
-      if (held) return fail(409, `Collection \`${name}\` already exists!`);
-      collections.set(name, { size: body.vectors.size, points: new Map() });
-      return ok(true);
-    }
-    if (!held) return fail(404, `Collection \`${name}\` doesn't exist!`);
-    if (op === '') return ok({ config: { params: { vectors: { size: held.size }, sparse_vectors: { bm25: {} } } } });
-    if (op === 'index') return ok({ operation_id: 0, status: 'completed' });
-    if (op === 'points' && method === 'PUT') {
-      for (const p of body.points) {
-        if (p.vector.length !== held.size) {
-          return fail(400, `Vector dimension error: expected dim: ${held.size}, got ${p.vector.length}`);
-        }
-        held.points.set(p.id, p);
-      }
-      return ok({ operation_id: 0, status: 'completed' });
-    }
-    if (op === 'points/scroll') {
-      const user = body.filter?.must?.find((c) => c.key === 'userId')?.match.value;
-      return ok({ points: [...held.points.values()].filter((p) => !user || p.payload.userId === user), next_page_offset: null });
-    }
-    return fail(500, `unexpected ${method} ${pathname}`);
-  };
-  return { collections, handle };
-}
+import { fakeOllama, fakeQdrant, useFakeNetwork } from './helpers/fake-ollama-qdrant.mjs';
 
 /** Boots through initMemory() against the fakes; resolves to what the boot left behind. */
 async function boot(t, { qdrant = fakeQdrant(), ollama, model }) {
-  const env = {
-    UM_EMBEDDING_PROVIDER: 'ollama',
-    UM_FACTS_PROVIDER: 'ollama',
-    UM_EMBEDDING_MODEL: model,
-    OLLAMA_HOST: OLLAMA,
-    QDRANT_HOST: 'qdrant.test',
-    QDRANT_PORT: '6333',
-    QDRANT_COLLECTION: 'memories',
-    MEM0_HISTORY_DB_PATH: path.join(tempDir('um-ollama-boot-'), 'history.db'),
-    UM_TEST_MOCK_SDK: undefined,
-  };
-  const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
-  const put = (vars) => {
-    for (const [k, v] of Object.entries(vars)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  };
-  put(env);
-
-  const fetchMock = t.mock.method(globalThis, 'fetch', async (input, init) => {
-    const req = new Request(input, init);
-    const url = new URL(req.url);
-    const text = await req.text();
-    const body = text ? JSON.parse(text) : undefined;
-    if (url.origin === OLLAMA) return ollama(url.pathname, body);
-    if (url.origin === QDRANT) return qdrant.handle(req.method, url.pathname, body);
-    throw new TypeError(`fetch failed: ${url.origin} is not part of this test`);
-  });
+  const network = useFakeNetwork(t, { ollama, qdrant, env: { UM_EMBEDDING_MODEL: model } });
   const exitMock = t.mock.method(process, 'exit', (code) => { throw new Error(`process.exit(${code})`); });
   // initMemory waits 2 s between its 30 tries; a boot that fails must not take a minute here.
   const realSetTimeout = globalThis.setTimeout;
@@ -117,10 +28,9 @@ async function boot(t, { qdrant = fakeQdrant(), ollama, model }) {
     const stamps = [...held.points.values()].filter((p) => p.payload.id === '_um_embedding_stamp');
     return { memory, qdrant, size: held.size, stamps: stamps.map((p) => p.payload.stamp) };
   } finally {
-    fetchMock.mock.restore();
+    network.restore();
     exitMock.mock.restore();
     timeoutMock.mock.restore();
-    put(before);
   }
 }
 

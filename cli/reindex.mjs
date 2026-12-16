@@ -125,7 +125,7 @@ import { umGetAll, FULL_SCAN_LIMIT } from '../server/lib/mem0-read.mjs';
 import { parseFrontmatter } from '../server/lib/frontmatter.mjs';
 import { resolveHistoryDbPath } from '../server/lib/history-db-path.mjs';
 import { indexRecord } from '../server/lib/index-record.mjs';
-import { runPhase4Stamp, runPhase5Swap, runPhase6Verify } from './lib/swap.mjs';
+import { assertShapeHasDim, runPhase4Stamp, runPhase5Swap, runPhase6Verify } from './lib/swap.mjs';
 import { runPhase7Report } from './lib/archive.mjs';
 
 const SCHEMA_VERSION = 1;
@@ -847,7 +847,9 @@ export async function createMemoryInstance({ env, collection, dim }) {
         // As the server reads it: a malformed QDRANT_PORT throws rather than meaning 6333.
         port: requireCheckedKnob('QDRANT_PORT', env),
         collectionName: collection,
-        dimension: dim,
+        // Only when given: an own `dimension: undefined` would make mem0 drop the size the
+        // embedder config states and measure it with a call the provider may bill.
+        ...(dim !== undefined && { dimension: dim }),
       },
     },
     llm: getFactsLlmConfig(env),
@@ -1035,6 +1037,7 @@ export async function runReindex(opts) {
       io.stderr.write('[reindex] --resume passed but no checkpoint found; nothing to resume\n');
       return { exitCode: 1, message: 'no checkpoint to resume from' };
     }
+    assertShapeHasDim(state.to); // now, not at phase 4: everything is re-embedded in between
     io.stdout.write(`[reindex] resuming from checkpoint (phase_completed=${state.phase_completed})\n`);
   }
 
