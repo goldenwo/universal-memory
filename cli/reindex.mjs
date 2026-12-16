@@ -37,9 +37,9 @@
  * exercises this path; DE10 ships the implementation alongside the phase 3
  * tests so the snapshot dependency is in place before phase 3's resume tests.
  *
- * Phase 3 (rebuild) — replay the snapshot through the new Memory instance with
- * `infer: false` (we already extracted facts on the original write; we just need
- * fresh embeddings). Three rules govern the rebuild loop:
+ * Phase 3 (rebuild) — write every snapshot entry into the new collection with a
+ * fresh embedding: a vault doc as the server indexes it, a fact-only entry as the
+ * same point (id and payload unchanged). Three rules govern the rebuild loop:
  *   • Resume-safe: entries already in `state.processed_ids` are skipped on
  *     replay. The CLI tolerates being re-run after a crash without re-embedding
  *     completed entries (the dominant cost driver).
@@ -61,8 +61,9 @@
  * (swap-then-stamp) opens a window where readers query the new collection but
  * the stamp still describes the old shape.
  *
- * Phase 5 (swap) — Qdrant alias swap (`alias → target_collection`). Two
- * defensive contracts:
+ * Phase 5 (swap) — Qdrant alias swap (`alias → target_collection`). On a standard
+ * install the public name is a collection, not an alias, so the first reindex moves
+ * that collection aside: see cli/lib/collections.mjs. Two defensive contracts:
  *   • Resume defensive read (Round-4 Adv-finding): on `--resume` after a
  *     partial reindex (e.g. crash between phase 4 and phase 5),
  *     `runPhase5Swap` first reads the new collection's stamp via
@@ -70,11 +71,8 @@
  *     null. Defends against checkpoint-says-phase-4-done-but-it-wasn't
  *     corruption — the checkpoint counter advanced but the underlying write
  *     didn't actually durabilize.
- *   • Old-collection retention default (R10 mitigation): the OLD collection
- *     is retained by default (`--keep-old=true`); operators must explicitly
- *     pass `--keep-old=false` to drop it. Phase 5 itself only performs the
- *     alias swap; an optional cleanup pass (handled in phase 7) drops the
- *     old collection only when explicitly opted in.
+ *   • The old collection is always kept, and the report names it. Removing it
+ *     is left to the operator.
  *
  * Phase 6 (verify) — read the active stamp via the alias to confirm the swap
  * landed and the alias-resolved stamp matches the new shape. Optionally compare
@@ -120,11 +118,15 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ProviderError } from '../server/lib/provider/errors.mjs';
 import { umAdd } from '../server/lib/add.mjs';
-import { expectedEmbeddingDim } from '../server/lib/embed.mjs';
+import { embed, expectedEmbeddingDim } from '../server/lib/embed.mjs';
+import { readStamp, writeStamp } from '../server/lib/embedding-stamp.mjs';
 import { umGetAll, FULL_SCAN_LIMIT } from '../server/lib/mem0-read.mjs';
+import { getRealClient } from '../server/lib/qdrant-client-resolver.mjs';
+import { requireCheckedKnob } from '../server/lib/checked-knobs.mjs';
 import { parseFrontmatter } from '../server/lib/frontmatter.mjs';
 import { resolveHistoryDbPath } from '../server/lib/history-db-path.mjs';
 import { indexRecord } from '../server/lib/index-record.mjs';
+import { createCollections, memoryAt } from './lib/collections.mjs';
 import { runPhase4Stamp, runPhase5Swap, runPhase6Verify } from './lib/swap.mjs';
 import { runPhase7Report } from './lib/archive.mjs';
 
@@ -135,6 +137,7 @@ const SCHEMA_VERSION = 1;
 // site needs it. Promote if a third call site appears.
 const RESOLVED_USER_ID = process.env.MEM0_USER_ID || 'test-user';
 const DEFAULT_SERVER_PROBE_URL = 'http://localhost:6335';
+const DEFAULT_COLLECTION = 'memories';
 // Conservative per-entry token estimate used until snapshot phase (DE10) walks
 // real fact bodies. Phase 1's job is to give an order-of-magnitude cost preview
 // before the operator consents; the real cost is recomputed in phase 3 against
@@ -213,20 +216,24 @@ export async function readUserConfirm(question) {
 }
 
 /**
- * Derive the target Qdrant collection name for a given (provider, model). The
- * server uses sha8(provider:model) to namespace collections per embedding
- * shape so concurrent collections don't collide. DE11 (swap) writes the new
- * stamp into this collection; DE9 records it on the checkpoint so resume after
- * crash uses the same name.
+ * Derive the target Qdrant collection name for one run: the public name,
+ * sha8(provider:model) and the run's start time. The time makes every run build
+ * a collection of its own, so none is ever rebuilt over one that was in use.
+ * Phase 1 records the name on the checkpoint, for --resume.
  *
- * @param {string} provider
- * @param {string} model
- * @returns {string} `memories_<8 hex chars>`
+ * @param {object} params
+ * @param {string} params.alias  - The public name (`memories` by default).
+ * @param {string} params.provider
+ * @param {string} params.model
+ * @param {string} params.startedAt - ISO time.
+ * @returns {string} `memories_<8 hex chars>_<17 digits>`
  */
-function deriveTargetCollection(provider, model) {
+function deriveTargetCollection({ alias, provider, model, startedAt }) {
   const hash = createHash('sha256').update(`${provider}:${model}`).digest('hex').slice(0, 8);
-  return `memories_${hash}`;
+  return `${alias}_${hash}_${digitsOf(startedAt)}`;
 }
+
+const digitsOf = (isoTime) => isoTime.replace(/\D/g, '');
 
 /**
  * Count `.md` files under the configured vault. Used by phase 1 to estimate
@@ -337,6 +344,7 @@ export async function resolveTargetDim({ env, memory }) {
  *   Pricing module; `priceFor(provider, model)` shape matches `server/lib/pricing.mjs`.
  * @param {number} [params.toDim]
  *   Vector size of the new model, from `resolveTargetDim`. Omitted → the pricing entry's `dim`.
+ * @param {string} [params.alias='memories'] - The public collection name.
  * @param {string} [params.serverProbeUrl='http://localhost:6335']
  * @param {boolean} params.noServerProbe
  * @param {boolean} params.confirmInteractive
@@ -354,6 +362,7 @@ export async function runPhase1Validate({
   env,
   pricing,
   toDim,
+  alias = DEFAULT_COLLECTION,
   serverProbeUrl = DEFAULT_SERVER_PROBE_URL,
   noServerProbe,
   confirmInteractive,
@@ -440,10 +449,13 @@ export async function runPhase1Validate({
   // a single write. Crash before this returns → next run sees no checkpoint
   // and replays from phase 1; crash after → next run sees phase_completed=1
   // and skips to phase 2.
-  const target_collection = deriveTargetCollection(toShape.provider, toShape.model);
+  const started_at = new Date().toISOString();
+  const target_collection = deriveTargetCollection({
+    alias, provider: toShape.provider, model: toShape.model, startedAt: started_at,
+  });
   const state = {
     schema_version: SCHEMA_VERSION,
-    started_at: new Date().toISOString(),
+    started_at,
     from: fromStamp,
     to: toShape,
     target_collection,
@@ -594,31 +606,36 @@ function sleep(ms) {
 }
 
 /**
- * Re-embed a single entry through the new Memory instance. Pulls the source
- * text via `vault.read(id)` and calls `umAdd(body, { metadata, infer:false })`.
- *
- * Per the DE10 test contract: vault.read is called for every entry, regardless
- * of whether it originated from `vault_paths` or `fact_ids`. Real-world
- * deployments back this with a vault implementation that knows how to materialize
- * a fact-only payload as `{ frontmatter: { id }, body: <fact memory text> }`;
- * tests stub it directly.
+ * Write one fact-only entry into the new collection: the same point, with a new vector. The
+ * id and payload stay as they are, because other points refer to the id (supersededBy) and the
+ * payload is the only record of when and from where the fact came. It does not go through umAdd,
+ * which would give it a new id and date and refuses a payload that has the server's own fields
+ * (surfaces, dedupCount, ...), as every stored fact does.
+ */
+async function rebuildFact(newMemory, vault, id, { _qdrantClient, _embedProviderOverride }) {
+  const { payload } = await vault.readFact(id);
+  if (!payload.data) return { ok: false, reason: 'no_text' };
+  const { vector } = await embed(payload.data, { _providerOverride: _embedProviderOverride });
+  const client = _qdrantClient ?? await getRealClient(newMemory);
+  await client.upsert(newMemory.config.vectorStore.config.collectionName, { points: [{ id, vector, payload }] });
+  return undefined;
+}
+
+/**
+ * Re-embed a single entry into the new collection: a vault doc (`*.md`) from its file through
+ * umAdd, anything else as a fact (rebuildFact). Resolves to `{ ok: false, reason }` for an entry
+ * that is not written.
  */
 async function rebuildOne(newMemory, vault, id, { _qdrantClient, _embedProviderOverride } = {}) {
+  if (!id.endsWith('.md')) return rebuildFact(newMemory, vault, id, { _qdrantClient, _embedProviderOverride });
   const parsed = await vault.read(id);
   const { frontmatter } = parsed;
-  let text;
-  let metadata;
-  if (id.endsWith('.md')) {
-    // #362: a vault doc is rebuilt as reindexDoc writes it (title + body, schema_version
-    // metadata). A path the rule refuses — only possible when resuming a snapshot taken
-    // before #362 — is reported to the caller and never written.
-    const rec = indexRecord(parsed);
-    if (!rec.ok) return rec;
-    ({ text, metadata } = rec);
-  } else {
-    text = parsed.body;
-    metadata = { id: frontmatter.id, ...frontmatter };
-  }
+  // #362: a vault doc is rebuilt as reindexDoc writes it (title + body, schema_version
+  // metadata). A path the rule refuses — only possible when resuming a snapshot taken
+  // before #362 — is reported to the caller and never written.
+  const rec = indexRecord(parsed);
+  if (!rec.ok) return rec;
+  const { text, metadata } = rec;
   await umAdd({
     memory: newMemory,
     text,
@@ -637,11 +654,11 @@ async function rebuildOne(newMemory, vault, id, { _qdrantClient, _embedProviderO
     _qdrantClient,
     _embedProviderOverride,
   });
+  return undefined;
 }
 
 /**
- * Phase 3 (rebuild) — replay the snapshot through the new Memory with
- * `infer: false`.
+ * Phase 3 (rebuild) — write every snapshot entry into the new collection.
  *
  * Resume contract: entries already in `state.processed_ids` are filtered out
  * before the loop runs. After a successful add, `state.processed_ids.push(id)`
@@ -668,11 +685,12 @@ async function rebuildOne(newMemory, vault, id, { _qdrantClient, _embedProviderO
  * the entire phase from scratch (idempotent, but expensive on a 10k-entry vault).
  *
  * @param {object} params
- * @param {{ add: (text: string, opts: object) => Promise<void> }} params.newMemory
+ * @param {object} params.newMemory - Where to write; `memoryAt(...)` is enough.
  * @param {{ snapshot: { vault_paths: string[], fact_ids: string[] }, processed_ids: string[] }} params.state
- *   Mutable. Phase 3 pushes to `processed_ids` and sets `phase_completed`.
+ *   Mutable. Phase 3 pushes to `processed_ids`, counts entries it did not write in `skipped`
+ *   and sets `phase_completed`.
  * @param {{ write: (s: object) => Promise<void> }} params.checkpoint
- * @param {{ read: (id: string) => Promise<{ frontmatter: object, body: string }> }} params.vault
+ * @param {{ read: (path: string) => Promise<{ frontmatter: object, body: string }>, readFact: (id: string) => Promise<{ id: string, payload: object }> }} params.vault
  * @param {number} [params.maxRetries=3]    - Per-entry retry budget on PROVIDER_RATELIMIT.
  * @param {number} [params.progressEvery=100] - Write a progress checkpoint every N entries.
  * @param {number} [params.retryBaseMs=100] - Base delay for exponential backoff. Tests pass 0.
@@ -737,6 +755,7 @@ export async function runPhase3Rebuild({
         if (refused?.ok === false) {
           // Marked processed below, so a resume does not retry it.
           skipped += 1;
+          state.skipped = (state.skipped ?? 0) + 1;
           out.write(`[reindex] phase 3: skipped ${id}: ${refused.reason} (not indexed by the server)\n`);
         }
         break;
@@ -759,7 +778,7 @@ export async function runPhase3Rebuild({
             class: 'PROVIDER_RATELIMIT',
             provider: err.provider,
             status: err.status,
-            message: `phase-3 rate-limit retries exhausted (${maxRetries} attempts) on entry "${id}": ${err.message}; pass --resume to continue from the last completed entry once the provider quota recovers`,
+            message: `phase-3 rate-limit retries exhausted (${maxRetries} attempts) on entry "${id}": ${err.message}; pass --resume to continue from the last completed entry once the provider quota recovers, and keep the server stopped until then`,
             retryable: true,
             cause: err,
           });
@@ -806,37 +825,32 @@ export { runPhase4Stamp, runPhase5Swap, runPhase6Verify, runPhase7Report };
 // CLI orchestrator (v0.8 — closes the "no end-to-end driver" gap that
 // blocked DE12). Public functions:
 //   - createMemoryInstance({env, collection})   — build a Memory bound to a
-//     specific qdrant collection. Mirrors server/mem0-mcp-http.mjs:initMemory
-//     but parameterised so reindex can construct two instances (old + new).
-//   - createVaultAdapter({vaultDir, oldMemory, userId}) — { dir, read(id) }
-//     adapter consumed by phase 2/3. Reads .md from disk for vault-backed
-//     entries; synthesizes fact-only payloads via the native umGetAll
-//     enumeration (#231 — mem0 3.x getAll cannot scope UM's payloads).
+//     specific qdrant collection, for cli/mem0-import.mjs. A reindex itself
+//     never opens one (see cli/lib/collections.mjs).
+//   - createVaultAdapter({vaultDir, oldMemory, userId}) — { dir, read(path),
+//     readFact(id) } adapter consumed by phase 3: a vault doc from disk, a
+//     fact-only point via the native umGetAll enumeration (#231 — mem0 3.x
+//     getAll cannot scope UM's payloads).
 //   - wrapOldMemoryForReindex(memory, {userId}) — adds a
 //     listFactIds({vaultIds}) method to a Memory instance (the snapshot-time
 //     set diff against the admitted vault docs' ids). Phase 2's contract.
-//   - createQdrantClient({env}) — exposes updateAlias() for phase 5.
 //   - runReindex(opts) — sequences phases 1→7, handles --resume + SIGINT.
 //   - main(argv) — argv parsing + adapter construction + exit-code mapping.
 // ────────────────────────────────────────────────────────────────────────
 
 /**
  * Build a Memory instance configured from env + an explicit collection name.
- * Mirrors `initMemory()` in `server/mem0-mcp-http.mjs` but parameterised so
- * reindex can construct old + new instances without mutating module state.
+ * Mirrors `initMemory()` in `server/mem0-mcp-http.mjs`.
  *
  * @param {object} params
  * @param {object} params.env         - Process env (UM_EMBEDDING_PROVIDER, etc.).
  * @param {string} params.collection  - Qdrant collection name.
- * @param {number} [params.dim]       - Vector size to create the collection at. Omitted → the
- *   embedder config's size, or mem0's own measurement when that states none.
  * @returns {Promise<object>}         - Live mem0ai Memory instance.
  */
-export async function createMemoryInstance({ env, collection, dim }) {
+export async function createMemoryInstance({ env, collection }) {
   const { Memory } = await import('../server/lib/mem0.mjs');
   const { getEmbedderConfig } = await import('../server/lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../server/lib/facts.mjs');
-  const { requireCheckedKnob } = await import('../server/lib/checked-knobs.mjs');
   return new Memory({
     version: 'v1.1',
     embedder: getEmbedderConfig(env),
@@ -847,7 +861,6 @@ export async function createMemoryInstance({ env, collection, dim }) {
         // As the server reads it: a malformed QDRANT_PORT throws rather than meaning 6333.
         port: requireCheckedKnob('QDRANT_PORT', env),
         collectionName: collection,
-        dimension: dim,
       },
     },
     llm: getFactsLlmConfig(env),
@@ -856,16 +869,14 @@ export async function createMemoryInstance({ env, collection, dim }) {
 }
 
 /**
- * Vault adapter exposing { dir, read(id) }.
+ * Vault adapter exposing { dir, read(path), readFact(id) }.
  *
- * Resolves IDs via two paths:
- *   - `*.md` IDs → read file from `vaultDir`, return `parseFrontmatter()` shape.
- *   - non-`.md` IDs (mem0 UUIDs for fact-only entries) → look up via the
- *     native enumeration (`umGetAll`, #231 — mem0 3.x getAll cannot scope
- *     UM's camelCase payloads) and synthesize `{frontmatter:{id, ...meta},
- *     body:<text>}`.
+ *   - `read`: a `*.md` file under `vaultDir`, in `parseFrontmatter()` shape.
+ *   - `readFact`: a fact-only point, `{ id, payload }` as Qdrant holds it. Looked
+ *     up via the native enumeration (`umGetAll`, #231 — mem0 3.x getAll cannot
+ *     scope UM's camelCase payloads), whose projection is undone here.
  *
- * The fact-only fallback caches the enumeration on first miss so repeated
+ * readFact caches the enumeration on first miss so repeated
  * lookups don't re-pull the entire collection. `_listAll` is the DI seam
  * (round-2 #231 review — both snapshot enumerations were seam-less and
  * therefore untestable without a live qdrant).
@@ -894,21 +905,17 @@ export async function createVaultAdapter({ vaultDir, oldMemory, userId, _listAll
   }
   return {
     dir: vaultDir,
-    async read(id) {
-      if (id.endsWith('.md')) {
-        const abs = path.join(vaultDir, id);
-        const text = await fs.readFile(abs, 'utf8');
-        return parseFrontmatter(text);
-      }
-      const cache = await loadFactCache();
-      const item = cache.get(id);
+    async read(relPath) {
+      return parseFrontmatter(await fs.readFile(path.join(vaultDir, relPath), 'utf8'));
+    },
+    async readFact(id) {
+      const item = (await loadFactCache()).get(id);
       if (!item) {
-        throw new Error(`vault.read: fact-only ID not found in oldMemory: ${id}`);
+        throw new Error(`vault.readFact: fact-only ID not found in oldMemory: ${id}`);
       }
-      return {
-        frontmatter: { id, ...(item.metadata || {}) },
-        body: item.memory ?? item.text ?? '',
-      };
+      // umGetAll splits a payload into the text, the metadata and a few named fields.
+      const { id: _id, memory, metadata, ...fields } = item;
+      return { id, payload: { ...metadata, ...fields, data: memory } };
     },
   };
 }
@@ -953,34 +960,6 @@ export function wrapOldMemoryForReindex(memory, { userId, _listAll = umGetAll })
 }
 
 /**
- * Build the qdrant adapter consumed by phase 5. Wraps
- * `@qdrant/js-client-rest`'s `updateCollectionAliases` into a simpler
- * `updateAlias({alias, collection})` shape.
- *
- * The two-action transaction (delete-old + create-new) is atomic on
- * Qdrant's side — that's the entire reason we use an alias rather than
- * mutating a fixed collection name.
- */
-export async function createQdrantClient({ env }) {
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
-  const { requireCheckedKnob } = await import('../server/lib/checked-knobs.mjs');
-  const client = new QdrantClient({
-    host: env.QDRANT_HOST || 'localhost',
-    port: requireCheckedKnob('QDRANT_PORT', env),
-  });
-  return {
-    async updateAlias({ alias, collection }) {
-      await client.updateCollectionAliases({
-        actions: [
-          { delete_alias: { alias_name: alias } },
-          { create_alias: { alias_name: alias, collection_name: collection } },
-        ],
-      });
-    },
-  };
-}
-
-/**
  * Top-level reindex orchestrator. Sequences phases 1→7, handles `--resume`,
  * wires the SIGINT handler around phase 3. Constructs all adapters from
  * env/opts.
@@ -998,7 +977,6 @@ export async function createQdrantClient({ env }) {
  * @param {boolean} [opts.confirm]         - Skip phase 1 interactive prompt.
  * @param {boolean} [opts.resume]          - Read existing checkpoint.
  * @param {boolean} [opts.noServerProbe]   - Skip optional UM server up-check.
- * @param {boolean} [opts.keepOld]         - Don't archive old collection.
  * @param {boolean} [opts.dryRun]          - Run phase 1 only.
  * @param {object}  [opts.io]              - { stdout, stderr } streams.
  * @returns {Promise<{exitCode:number, message?:string}>}
@@ -1011,7 +989,6 @@ export async function runReindex(opts) {
     confirm = false,
     resume = false,
     noServerProbe = false,
-    keepOld = false,
     dryRun = false,
     io = { stdout: process.stdout, stderr: process.stderr },
   } = opts;
@@ -1020,10 +997,11 @@ export async function runReindex(opts) {
   if (!checkpointPath) throw new Error('runReindex: checkpointPath is required');
 
   const userId = env.MEM0_USER_ID || RESOLVED_USER_ID;
-  const alias = env.QDRANT_COLLECTION || 'memories';
+  const alias = env.QDRANT_COLLECTION || DEFAULT_COLLECTION;
+  // As the server reads it: a malformed QDRANT_PORT throws rather than meaning 6333.
+  const server = { host: env.QDRANT_HOST || 'localhost', port: requireCheckedKnob('QDRANT_PORT', env) };
 
   const { createCheckpointClient } = await import('./lib/checkpoint.mjs');
-  const { createStampClient } = await import('../server/lib/embedding-stamp.mjs');
   const pricing = await import('../server/lib/pricing.mjs');
 
   const checkpoint = createCheckpointClient(checkpointPath);
@@ -1036,21 +1014,68 @@ export async function runReindex(opts) {
       return { exitCode: 1, message: 'no checkpoint to resume from' };
     }
     io.stdout.write(`[reindex] resuming from checkpoint (phase_completed=${state.phase_completed})\n`);
+    const { to } = state;
+    if (to?.provider !== env.UM_EMBEDDING_PROVIDER || to?.model !== env.UM_EMBEDDING_MODEL) {
+      throw new Error(
+        `the checkpoint is for ${to?.provider}/${to?.model}, but the environment names ` +
+        `${env.UM_EMBEDDING_PROVIDER}/${env.UM_EMBEDDING_MODEL}; set it back, or run without --resume to start over`,
+      );
+    }
+    if (to.dim == null || (state.phase_completed >= 2 && state.phase_completed < 5 && !state.fingerprint)) {
+      throw new Error('the checkpoint is from a version that could not finish a reindex; run again without --resume to start over');
+    }
   }
 
-  // oldMemory talks to the alias (current production collection); its stamp
-  // gives phase 1 its `fromStamp`.
-  const oldMemory = await createMemoryInstance({ env, collection: alias });
-  const oldStamp = createStampClient({ memory: oldMemory });
+  // oldMemory is the public name: the collection in use now, whatever it is called.
+  const oldMemory = memoryAt(server, alias);
+  const qdrant = createCollections(await getRealClient(oldMemory), io.stderr);
+  const stamp = {
+    read: ({ collection }) => readStamp({ memory: memoryAt(server, collection) }),
+    write: writeStamp,
+  };
+
+  const live = await qdrant.resolve(alias);
+  if (live.kind === 'missing' && (state?.phase_completed ?? 0) < 3) {
+    throw new Error(
+      `${alias} does not exist in the Qdrant at ${server.host}:${server.port}, so there is nothing to reindex. ` +
+      'If an earlier reindex stopped partway, run the same command with --resume added',
+    );
+  }
+
+  if (!resume && live.kind === 'collection') {
+    const saved = await qdrant.findInterrupted(alias);
+    if (saved) {
+      throw new Error(
+        `an earlier reindex stopped partway: the entries of ${alias} are in ${saved}, and the ${alias} there is now was created since. ` +
+        'Run the same command in the same folder with --resume added to finish it',
+      );
+    }
+  }
 
   // Phase 1 — validate. Persists `state` (incl. target_collection) to the
   // checkpoint. Skipped on resume.
   if (!state || state.phase_completed < 1) {
+    // Every entry is read and written under this id, and the server reads only its own.
+    const entries = await qdrant.count(alias);
+    const owned = await qdrant.count(alias, { userId });
+    if (owned === 0 && entries > 0) {
+      throw new Error(
+        `none of the ${entries} entries in ${alias} belong to MEM0_USER_ID=${userId}; set MEM0_USER_ID to the value the server runs with`,
+      );
+    }
+    if (owned < entries) {
+      io.stderr.write(`[reindex] ${entries - owned} entries belong to another user id; they are not rebuilt and stay in the old collection\n`);
+    }
+    const { UM_EMBEDDING_PROVIDER: provider, UM_EMBEDDING_MODEL: model } = env;
     const result = await runPhase1Validate({
-      stamp: oldStamp,
+      stamp: { read: () => stamp.read({ collection: alias }) },
       env,
       pricing,
-      toDim: await resolveTargetDim({ env, memory: oldMemory }),
+      toDim: await resolveTargetDim({
+        env,
+        memory: { embedder: { embed: async (text) => (await embed(text, { provider, model })).vector } },
+      }),
+      alias,
       noServerProbe,
       // confirmInteractive=true means "operator pre-approved via --confirm,
       // skip the prompt" (per phase 1's JSDoc at line 305-307). Pass the
@@ -1069,29 +1094,26 @@ export async function runReindex(opts) {
     return { exitCode: 0, message: 'dry-run complete (phase 1 only)' };
   }
 
-  // newMemory targets the new collection (state.target_collection).
-  const newMemory = await createMemoryInstance({
-    env,
-    collection: state.target_collection,
-    dim: state.to.dim,
-  });
-  // Wait until mem0 has created the collection: phase 3 writes through its own client and can
-  // get there first. As in the server's warmup, this public call is also what surfaces an init
-  // error the constructor swallowed.
-  await newMemory.getAll({ filters: { user_id: '__warmup__' }, topK: 1 });
-  const newStamp = createStampClient({ memory: newMemory });
+  const newMemory = memoryAt(server, state.target_collection);
   const vault = await createVaultAdapter({ vaultDir, oldMemory, userId });
 
-  // Phase 2 — snapshot. Walks vault + lists fact-only IDs from oldMemory.
-  if (state.phase_completed < 2) {
-    const oldMemoryWrapped = wrapOldMemoryForReindex(oldMemory, { userId });
-    await runPhase2Snapshot({
-      vault: { dir: vaultDir },
-      oldMemory: oldMemoryWrapped,
-      out: io.stderr,
-      state,
-      checkpoint,
-    });
+  if (state.phase_completed < 3) {
+    if (state.processed_ids?.length) {
+      // Before spending anything on the rest: the server may have run since the first part.
+      await qdrant.requireUnchanged(alias, state.fingerprint);
+    } else {
+      // Phase 2 — snapshot. Walks vault + lists fact-only IDs from oldMemory. Repeated on a
+      // resume while nothing is recorded as rebuilt, into an empty collection each time.
+      await qdrant.createTarget({ alias, target: state.target_collection, size: state.to.dim });
+      state.fingerprint = await qdrant.fingerprint(alias);
+      await runPhase2Snapshot({
+        vault: { dir: vaultDir },
+        oldMemory: wrapOldMemoryForReindex(oldMemory, { userId }),
+        out: io.stderr,
+        state,
+        checkpoint,
+      });
+    }
   }
 
   // Phase 3 — rebuild. SIGINT handler installed for graceful cancel.
@@ -1110,7 +1132,7 @@ export async function runReindex(opts) {
       if (result?.cancelled) {
         const processed = state.processed_ids?.length ?? 0;
         io.stderr.write(
-          `[reindex] cancelled by SIGINT after ${processed} entries — rerun with --resume to continue\n`,
+          `[reindex] cancelled by SIGINT after ${processed} entries — keep the server stopped and rerun with --resume to continue\n`,
         );
         return { exitCode: 0, message: 'cancelled by SIGINT' };
       }
@@ -1123,7 +1145,7 @@ export async function runReindex(opts) {
   if (state.phase_completed < 4) {
     await runPhase4Stamp({
       memory: newMemory,
-      stamp: newStamp,
+      stamp,
       targetCollection: state.target_collection,
       newStampShape: state.to,
       state,
@@ -1131,14 +1153,25 @@ export async function runReindex(opts) {
     });
   }
 
-  // Phase 5 — alias swap. Phase 5 reads the stamp first as a defensive guard.
+  const expectedCount =
+    (state.snapshot?.vault_paths?.length || 0) +
+    (state.snapshot?.fact_ids?.length || 0) -
+    (state.skipped ?? 0);
+
+  // Phase 5 — alias swap, once the target's stamp and entry count are right.
   if (state.phase_completed < 5) {
-    const qdrant = await createQdrantClient({ env });
+    // mem0 opens `<name>_entities` on every delete and creates it when missing. UM puts nothing
+    // in it, and left at the old vector size it makes each delete log an error.
+    await qdrant.deleteIfEmpty(`${alias}_entities`);
     await runPhase5Swap({
       qdrant,
       alias,
       targetCollection: state.target_collection,
-      stamp: newStamp,
+      stamp,
+      expectedCount,
+      // From the run's start time, so a resumed run continues the same copy.
+      savedAs: `${alias}_before_reindex_${digitsOf(state.started_at)}`,
+      fingerprint: state.fingerprint,
       state,
       checkpoint,
     });
@@ -1146,13 +1179,8 @@ export async function runReindex(opts) {
 
   // Phase 6 — verify alias resolves to a stamped + correctly-sized collection.
   if (state.phase_completed < 6) {
-    const qdrant = await createQdrantClient({ env });
-    const expectedCount =
-      (state.snapshot?.vault_paths?.length || 0) +
-      (state.snapshot?.fact_ids?.length || 0);
     const result = await runPhase6Verify({
-      memory: newMemory,
-      stamp: newStamp,
+      stamp,
       qdrant,
       alias,
       newStampShape: state.to,
@@ -1167,13 +1195,12 @@ export async function runReindex(opts) {
     }
   }
 
-  // Phase 7 — report (idempotent; archives old collection unless --keep-old).
+  // Phase 7 — report (idempotent).
   await runPhase7Report({
     state,
     checkpoint,
     statePath: checkpointPath,
     io,
-    keepOld,
   });
 
   return { exitCode: 0 };
@@ -1212,15 +1239,22 @@ export async function main(argv = process.argv) {
 Usage: node cli/reindex.mjs [--confirm] [--resume] [--no-server-probe]
                             [--keep-old] [--dry-run] [--checkpoint-path PATH]
 
-Required env: UM_EMBEDDING_PROVIDER, UM_EMBEDDING_MODEL, UM_VAULT_DIR.
-Optional env: MEM0_USER_ID (default 'test-user'), QDRANT_HOST (localhost),
-              QDRANT_PORT (6333), QDRANT_COLLECTION (default 'memories').
+Run it from a checkout with the server stopped, after \`npm ci\` in server/.
+The server's own settings are the right environment:
+  node --env-file=server/.env cli/reindex.mjs --confirm --no-server-probe
+
+Required env: UM_EMBEDDING_PROVIDER, UM_EMBEDDING_MODEL (the new ones),
+              UM_VAULT_DIR, the provider's API key if it needs one.
+Optional env: MEM0_USER_ID (default 'test-user'; must be the server's),
+              QDRANT_HOST (localhost), QDRANT_PORT (6333),
+              QDRANT_COLLECTION (default 'memories').
 
 Flags:
   --confirm             skip the phase-1 estimate prompt
   --resume              read checkpoint; skip already-completed phases
   --no-server-probe     skip optional UM server health check
-  --keep-old            do not archive old collection (phase 7)
+  --keep-old            accepted, changes nothing: the old collection is always
+                        kept, and the report names it
   --dry-run             run phase 1 only (validate + estimate)
   --checkpoint-path     state file path (default: ./reindex.checkpoint.json)
   --help, -h            print this message
@@ -1258,7 +1292,6 @@ Exit codes:
       confirm: !!values.confirm,
       resume: !!values.resume,
       noServerProbe: !!values['no-server-probe'],
-      keepOld: !!values['keep-old'],
       dryRun: !!values['dry-run'],
     });
     process.stdout.write(

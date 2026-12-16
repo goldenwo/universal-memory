@@ -6,8 +6,7 @@
 //   • Phase 6 verifies the alias resolves to a stamped + correctly-sized
 //     collection.
 //
-// The split was pure refactor — see git log for the v0.8 G2 history if a
-// behavioral question surfaces.
+// What happens to the collections themselves is in cli/lib/collections.mjs.
 
 /**
  * Phase 4 (stamp) — write the new embedding stamp into the NEW Qdrant
@@ -83,22 +82,28 @@ export async function runPhase4Stamp({
  * `--resume from phase 4`. This narrows a corruption window that would
  * otherwise leave the alias pointing at an unstamped collection.
  *
+ * With `expectedCount` (the production path) it also refuses a collection which
+ * does not hold exactly the entries that were rebuilt: the first swap on an install
+ * removes the collection that has the public name, so a bad rebuild must stop here.
+ *
  * Atomic-phase-advance: when both `state` and `checkpoint` are provided,
  * `phase_completed: 5` lands in the same write that occurs after the alias
  * swap completes. Tests omit these and observe only the swap mechanics.
  *
- * Old-collection retention is intentionally NOT performed here. The R10
- * mitigation default (`--keep-old=true`) keeps the old collection on disk
- * until the operator explicitly opts in to a drop; that drop happens in
- * phase 7's report/cleanup pass, not phase 5.
+ * The old entries are always kept, in the collection the alias pointed at or, when
+ * a collection had the public name, in its copy `savedAs`. Its name is recorded as
+ * `state.old_collection` for the report; removing it is left to the operator.
  *
  * @param {object} params
- * @param {{ updateAlias: (args: { alias: string, collection: string }) => Promise<void> }} params.qdrant
- *   Qdrant client; `updateAlias` performs an atomic alias-redirect.
+ * @param {{ updateAlias: (args: { alias: string, collection: string, savedAs?: string, expected?: string }) => Promise<string|null|void>, count?: (name: string) => Promise<number> }} params.qdrant
+ *   `createCollections(...)` from cli/lib/collections.mjs.
  * @param {string} params.alias - Public alias name (e.g. `'memories'`).
  * @param {string} params.targetCollection - The new collection name to point at.
  * @param {{ read: (args: { collection: string }) => Promise<object|null> }} params.stamp
  *   Stamp client; only `read` is called. Returns `null` when no stamp exists.
+ * @param {number} [params.expectedCount] - How many entries the target must hold.
+ * @param {string} [params.savedAs] - Where to keep a collection that has the public name.
+ * @param {string} [params.fingerprint] - The entries in use when the rebuild read them.
  * @param {object} [params.state]
  * @param {{ write: (s: object) => Promise<void> }} [params.checkpoint]
  * @returns {Promise<void>}
@@ -108,6 +113,9 @@ export async function runPhase5Swap({
   alias,
   targetCollection,
   stamp,
+  expectedCount,
+  savedAs,
+  fingerprint,
   state,
   checkpoint,
 }) {
@@ -122,12 +130,20 @@ export async function runPhase5Swap({
     );
   }
 
-  // Stamp present → swap is safe. The alias swap is atomic on Qdrant's side
-  // (it's the whole reason we use an alias rather than mutating a fixed
-  // collection name).
-  await qdrant.updateAlias({ alias, collection: targetCollection });
+  if (expectedCount !== undefined) {
+    const held = await qdrant.count(targetCollection);
+    if (held !== expectedCount) {
+      throw new Error(
+        `refusing alias swap: ${targetCollection} holds ${held} entries, expected ${expectedCount}; ` +
+        `${alias} is unchanged. Run again without --resume to rebuild from the start`,
+      );
+    }
+  }
+
+  const oldCollection = await qdrant.updateAlias({ alias, collection: targetCollection, savedAs, expected: fingerprint });
 
   if (state && checkpoint) {
+    state.old_collection = oldCollection ?? null;
     state.phase_completed = 5;
     await checkpoint.write(state);
   }

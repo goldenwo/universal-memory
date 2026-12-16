@@ -1,0 +1,545 @@
+/**
+ * `node cli/reindex.mjs` run as an operator runs it: a child process, the real runReindex wiring,
+ * real HTTP to Qdrant and to the embedding model (see helpers/backends.mjs).
+ *
+ * Why this file exists: every phase had tests, each with an injected stub, and the one end-to-end
+ * test needs paid keys. So nothing noticed that the tool could not finish for any provider: it
+ * could not import its own dependencies from cli/, it refused every stored fact, it stored the
+ * mem0 config (API key included) as the embedding stamp, and Qdrant refused its alias because a
+ * standard install has a collection of that name.
+ */
+
+import test, { after, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tempDir } from '../../server/test/helpers/tmpdir.mjs';
+import { umAdd } from '../../server/lib/add.mjs';
+import { writeStamp } from '../../server/lib/embedding-stamp.mjs';
+import { parseFrontmatter } from '../../server/lib/frontmatter.mjs';
+import { indexRecord } from '../../server/lib/index-record.mjs';
+import { startOllama, startQdrant, vectorFor } from './helpers/backends.mjs';
+
+const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const CLI = path.join(REPO, 'cli', 'reindex.mjs');
+const MODELS = { 'nomic-embed-text': 768, 'all-minilm': 384, 'mxbai-embed-large': 1024 };
+const USER = 'op';
+// The provider key in every environment the CLI gets: it must never reach Qdrant or the checkpoint.
+const KEY = 'your-api-key-must-not-be-stored';
+const DOCS = {
+  'ocean-tides': ['Why tides rise', 'The moon pulls the sea.'],
+  'bread-oven': ['Baking bread', 'Steam the loaf in a hot oven.'],
+};
+const FACTS = ['The build server lives in the hall cupboard.', 'Deploys happen on Tuesday mornings.'];
+const STAMP_ID = '_um_embedding_stamp';
+const LATER = '11111111-1111-4111-8111-111111111111'; // the id of a point written during a test
+
+let ollama;
+let qdrant;
+const names = [];
+before(async () => {
+  process.env.MEM0_HISTORY_DB_PATH = path.join(tempDir('um-reindex-counters-'), 'history.db');
+  ollama = await startOllama(MODELS);
+  qdrant = await startQdrant();
+});
+after(async () => {
+  for (const { name } of (await qdrant.call('GET', '/collections')).collections) {
+    if (names.some((n) => name.startsWith(n))) await qdrant.call('DELETE', `/collections/${name}`);
+  }
+  await ollama.close();
+  await qdrant.close();
+});
+
+const points = async (collection) => {
+  const r = await qdrant.call('POST', `/collections/${collection}/points/scroll`, { limit: 1000, with_payload: true, with_vector: true });
+  return r.points.sort((a, b) => (a.id < b.id ? -1 : 1));
+};
+const collectionsOf = async (name) =>
+  (await qdrant.call('GET', '/collections')).collections.map((c) => c.name).filter((n) => n.startsWith(name)).sort();
+const aliasTarget = async (name) =>
+  (await qdrant.call('GET', '/aliases')).aliases.find((a) => a.alias_name === name)?.collection_name;
+const sizeOf = async (name) => (await qdrant.call('GET', `/collections/${name}`)).config.params.vectors.size;
+const createCollection = (name, size) =>
+  qdrant.call('PUT', `/collections/${name}`, { vectors: { size, distance: 'Cosine' }, sparse_vectors: { bm25: { modifier: 'idf' } } });
+const stampsIn = (found) => found.filter((p) => p.payload.id === STAMP_ID).map((p) => p.payload.stamp);
+const entriesIn = (found) => found.filter((p) => p.payload.id !== STAMP_ID);
+
+/** An install as the server leaves it: a plain collection under the public name, and a vault. */
+async function install({ facts = FACTS, model = 'nomic-embed-text' } = {}) {
+  const name = `um_reindex_${randomBytes(4).toString('hex')}`;
+  names.push(name);
+  qdrant.intercept = null;
+  const vaultDir = tempDir('um-reindex-vault-');
+  const size = MODELS[model];
+  await createCollection(name, size);
+  const common = {
+    memory: { config: { vectorStore: { config: { host: qdrant.host, port: qdrant.port, collectionName: name } } } },
+    _embedProviderOverride: { embed: async (text) => ({ vector: vectorFor(text, size), usage: {} }) },
+  };
+  await writeStamp({ ...common, collection: name, stamp: { provider: 'ollama', model, dim: size } });
+  await mkdir(path.join(vaultDir, 'authored'), { recursive: true });
+  for (const [id, [title, body]] of Object.entries(DOCS)) {
+    const text = `---\ntype: note\nid: ${id}\ntitle: ${title}\nvalid_from: 2026-01-02\n---\n\n${body}\n`;
+    await writeFile(path.join(vaultDir, 'authored', `${id}.md`), text);
+    const rec = indexRecord(parseFrontmatter(text));
+    await umAdd({ ...common, text: rec.text, metadata: rec.metadata, userId: USER, infer: false, _systemMigration: true });
+  }
+  // As memory_add stores one: the server adds its own fields (surfaces, dedupCount, status, ...).
+  for (const text of facts) await umAdd({ ...common, text, metadata: { project: 'p' }, userId: USER, infer: false, surface: 'mcp' });
+  const before = await points(name);
+  assert.equal(before.length, 1 + Object.keys(DOCS).length + facts.length, 'the seed is complete');
+  return { name, vaultDir, before, checkpoint: path.join(vaultDir, 'checkpoint.json') };
+}
+
+const envOf = (inst, model) => ({
+  ...process.env,
+  UM_EMBEDDING_PROVIDER: 'ollama',
+  UM_EMBEDDING_MODEL: model,
+  OLLAMA_HOST: ollama.url,
+  GOOGLE_API_KEY: KEY,
+  UM_FACTS_PROVIDER: 'google',
+  QDRANT_HOST: qdrant.host,
+  QDRANT_PORT: String(qdrant.port),
+  QDRANT_COLLECTION: inst.name,
+  MEM0_USER_ID: USER,
+  UM_VAULT_DIR: inst.vaultDir,
+});
+
+/** Runs the CLI from a folder that is not the repo; resolves to its exit code and output. */
+async function reindex(inst, { model = 'all-minilm', flags = [], env = {} } = {}) {
+  const child = spawn(process.execPath, [CLI, '--confirm', '--no-server-probe', '--checkpoint-path', inst.checkpoint, ...flags], {
+    cwd: inst.vaultDir,
+    env: { ...envOf(inst, model), ...env },
+  });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { out += d; });
+  const code = await new Promise((r) => child.on('close', r));
+  return { code, out };
+}
+
+/** The rebuilt collection is live under the public name and holds every entry once. */
+async function assertMigrated(inst, { model = 'all-minilm', facts = FACTS } = {}) {
+  const target = await aliasTarget(inst.name);
+  assert.ok(target, 'the public name is an alias now');
+  assert.equal(await sizeOf(inst.name), MODELS[model]);
+  const now = await points(inst.name);
+  assert.deepEqual(stampsIn(now), [{ provider: 'ollama', model, dim: MODELS[model] }], 'one stamp, holding the model and nothing else');
+  const entries = entriesIn(now);
+  assert.deepEqual(entries.map((p) => p.payload.id).filter(Boolean).sort(), Object.keys(DOCS).sort(), 'each doc once');
+  assert.equal(entries.length, Object.keys(DOCS).length + facts.length);
+  for (const fact of inst.before.filter((p) => facts.includes(p.payload.data))) {
+    const rebuilt = entries.find((p) => p.id === fact.id);
+    assert.deepEqual(rebuilt?.payload, fact.payload, 'a fact keeps its id and everything stored with it');
+    assert.equal(rebuilt.vector.length, MODELS[model]);
+  }
+  return target;
+}
+
+/** Same ids, payloads and vectors. Qdrant normalises a vector it stores, so a copy can differ in the last digit. */
+function assertSamePoints(actual, expected, message) {
+  const bare = (list) => list.map(({ id, payload }) => ({ id, payload }));
+  assert.deepEqual(bare(actual), bare(expected), message);
+  actual.forEach(({ vector }, i) => {
+    assert.equal(vector.length, expected[i].vector.length);
+    assert.ok(vector.every((v, j) => Math.abs(v - expected[i].vector[j]) < 1e-6), message);
+  });
+}
+
+const savedCopy = async (inst) => (await collectionsOf(inst.name)).find((n) => n.includes('_before_reindex_'));
+
+test('first reindex on a standard install, where the public name is a collection', async () => {
+  const inst = await install();
+  // mem0 keeps this beside the collection, empty, once the server has deleted anything.
+  await createCollection(`${inst.name}_entities`, 768);
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  const target = await assertMigrated(inst);
+  assert.match(out, /Verify: matches=true \(expected=4, actual=4\)/);
+
+  const saved = await savedCopy(inst);
+  assert.deepEqual(await collectionsOf(inst.name), [target, saved].sort(), 'the new collection and the old one, nothing of the old size beside them');
+  assertSamePoints(await points(saved), inst.before, 'the old collection is kept whole, vectors included');
+  assert.ok(out.includes(saved), 'the report says where the old collection is');
+});
+
+test('the API key of a paid provider is not stored in Qdrant or the checkpoint', async () => {
+  const inst = await install();
+  const env = { UM_EMBEDDING_PROVIDER: 'google', UM_TEST_MOCK_SDK: '1' };
+  const { code, out } = await reindex(inst, { model: 'gemini-embedding-2', env });
+  assert.equal(code, 0, out);
+  const now = await points(inst.name);
+  assert.deepEqual(stampsIn(now), [{ provider: 'google', model: 'gemini-embedding-2', dim: 3072 }]);
+  for (const name of await collectionsOf(inst.name)) assert.doesNotMatch(JSON.stringify(await points(name)), /apiKey|must-not-be-stored/);
+  assert.doesNotMatch(await readFile(`${inst.checkpoint}.archive.json`, 'utf8'), /must-not-be-stored/);
+});
+
+test('an install larger than one copy batch is moved whole', async () => {
+  const facts = Array.from({ length: 130 }, (_, i) => `Item ${i} is on shelf ${i * 7 + 1000}.`);
+  const inst = await install({ facts });
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  await assertMigrated(inst, { facts });
+  assertSamePoints(await points(await savedCopy(inst)), inst.before);
+});
+
+test('second reindex, where the public name is already an alias: the alias moves and both collections stay', async () => {
+  const inst = await install();
+  assert.equal((await reindex(inst)).code, 0);
+  const first = await aliasTarget(inst.name);
+  const { code, out } = await reindex(inst, { model: 'mxbai-embed-large' });
+  assert.equal(code, 0, out);
+  const second = await assertMigrated(inst, { model: 'mxbai-embed-large' });
+  assert.notEqual(second, first);
+  assert.ok((await collectionsOf(inst.name)).includes(first), 'the previous collection is kept');
+  assert.ok(out.includes(first), 'and the report names it');
+  assert.equal((await collectionsOf(inst.name)).filter((n) => n.includes('_before_reindex_')).length, 1, 'no copy is made when an alias can simply move');
+});
+
+/** Starts the real server on the install; resolves once it answers or has exited. */
+async function startServer(inst, model) {
+  const port = await new Promise((r) => {
+    const s = createServer().listen(0, '127.0.0.1', () => { const { port: p } = s.address(); s.close(() => r(p)); });
+  });
+  const child = spawn(process.execPath, ['mem0-mcp-http.mjs'], {
+    cwd: path.join(REPO, 'server'),
+    env: {
+      ...envOf(inst, model), UM_FACTS_PROVIDER: 'ollama', UM_SUMMARIZER_PROVIDER: 'ollama', UM_LANE_CLASSIFIER_ENABLED: 'false', MEM0_MCP_PORT: String(port),
+    },
+  });
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  child.stderr.on('data', (d) => { out += d; });
+  const exited = new Promise((r) => child.on('close', r));
+  const answers = async () => {
+    for (;;) {
+      if (child.exitCode !== null) return 'exited';
+      const r = await fetch(`http://127.0.0.1:${port}/health`).catch(() => null);
+      if (r?.ok) return 'up';
+      await new Promise((r2) => setTimeout(r2, 100));
+    }
+  };
+  const status = await answers();
+  return {
+    status,
+    out: () => out,
+    stop: async () => { child.kill('SIGKILL'); await exited; },
+    search: async (query) => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/search`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, limit: 1, full: true }),
+      });
+      return JSON.stringify(await r.json());
+    },
+  };
+}
+
+test('the server refuses the old collection and says to reindex, then boots on the result and finds a doc and a fact', async () => {
+  const inst = await install();
+  const refused = await startServer(inst, 'all-minilm');
+  await refused.stop();
+  assert.equal(refused.status, 'exited', refused.out());
+  assert.match(refused.out(), /Embedding stamp mismatch.*cli\/reindex\.mjs --confirm/);
+
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+
+  const server = await startServer(inst, 'all-minilm');
+  try {
+    assert.equal(server.status, 'up', server.out());
+    assert.match(await server.search('the moon pulls the sea'), /ocean-tides/);
+    assert.match(await server.search('build server hall cupboard'), /hall cupboard/);
+  } finally {
+    await server.stop();
+  }
+  await assertMigrated(inst);
+});
+
+const stopped = () => ({ status: 503, body: { status: { error: 'qdrant stopped' } } });
+/** Fails the first request that `matches(method, path, body)`. */
+const failOnce = (matches) => {
+  let failed = false;
+  qdrant.intercept = async (...request) => {
+    if (failed || !matches(...request)) return undefined;
+    failed = true;
+    return stopped();
+  };
+};
+
+// The one moment without a collection or an alias under the public name.
+const breakFirstAlias = (instead) => {
+  let broken = false;
+  qdrant.intercept = async (method, url) => {
+    if (broken || method !== 'POST' || url !== '/collections/aliases') return undefined;
+    broken = true;
+    return instead();
+  };
+};
+
+test('a run that dies after removing the old collection loses nothing, and --resume finishes it', async () => {
+  const inst = await install();
+  breakFirstAlias(stopped);
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 1);
+  assert.equal((await collectionsOf(inst.name)).includes(inst.name), false, 'this is the gap: no collection, no alias');
+  const saved = await savedCopy(inst);
+  assertSamePoints(await points(saved), inst.before);
+  assert.ok(out.includes(saved) && /--resume/.test(out), `the message says where the entries are and what to run: ${out}`);
+
+  const again = await reindex(inst);
+  assert.equal(again.code, 1, 'a fresh run has nothing to read and must not guess');
+  assert.match(again.out, /does not exist.*--resume/s);
+
+  const resumed = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(resumed.code, 0, resumed.out);
+  await assertMigrated(inst);
+  assertSamePoints(await points(saved), inst.before);
+  assert.ok(resumed.out.includes(saved), 'the report still names the old collection');
+});
+
+// Only UM's stamp in it, as a server leaves a collection it has just created.
+async function serverCreatesCollection(inst, model) {
+  await createCollection(inst.name, MODELS[model]);
+  await putPoint(inst.name, { id: 1, vector: vectorFor('stamp', MODELS[model]), payload: { id: STAMP_ID, userId: '_um_system', stamp: { provider: 'ollama', model, dim: MODELS[model] } } });
+}
+const putPoint = (collection, point) => qdrant.call('PUT', `/collections/${collection}/points?wait=true`, { points: [point] });
+const storedLater = (model) => ({ id: LATER, vector: vectorFor('a later fact', MODELS[model]), payload: { data: 'a later fact', userId: USER, hash: 'h', surfaces: ['mcp'] } });
+
+for (const model of ['nomic-embed-text', 'all-minilm']) {
+  test(`after a server on ${model} filled the gap with an empty collection, a fresh run is refused and --resume finishes`, async () => {
+    const inst = await install();
+    breakFirstAlias(stopped);
+    assert.equal((await reindex(inst)).code, 1);
+    await serverCreatesCollection(inst, model);
+    const saved = await savedCopy(inst);
+
+    const fresh = await reindex(inst);
+    assert.equal(fresh.code, 1, `it would rebuild from the empty collection: ${fresh.out}`);
+    assert.ok(fresh.out.includes(saved) && /--resume/.test(fresh.out), fresh.out);
+
+    const resumed = await reindex(inst, { flags: ['--resume'] });
+    assert.equal(resumed.code, 0, resumed.out);
+    await assertMigrated(inst);
+    assertSamePoints(await points(saved), inst.before);
+  });
+}
+
+test('entries written to the collection a server created in the gap are never dropped', async () => {
+  const inst = await install();
+  breakFirstAlias(stopped);
+  assert.equal((await reindex(inst)).code, 1);
+  await serverCreatesCollection(inst, 'all-minilm');
+  await putPoint(inst.name, storedLater('all-minilm'));
+  const saved = await savedCopy(inst);
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 1);
+  assert.ok(out.includes(saved) && /1 entries were written/.test(out), out);
+  assert.ok((await points(inst.name)).some((p) => p.id === LATER), 'still there');
+  assertSamePoints(await points(saved), inst.before);
+});
+
+test('entries stored between a paused run and --resume are not left behind: the run starts over', async () => {
+  const inst = await install();
+  failOnce((method, url, body) => method === 'PUT' && url.endsWith('/points') && body.includes(FACTS[1]));
+  assert.equal((await reindex(inst)).code, 1);
+  await putPoint(inst.name, storedLater('nomic-embed-text'));
+  const paused = await readFile(inst.checkpoint, 'utf8');
+
+  const resumed = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(resumed.code, 1, 'it would finish without the new fact');
+  assert.match(resumed.out, /changed.*without --resume/s);
+  assert.equal(await readFile(inst.checkpoint, 'utf8'), paused, 'refused before anything more is embedded');
+  assert.equal(await aliasTarget(inst.name), undefined);
+
+  const fresh = await reindex(inst);
+  assert.equal(fresh.code, 0, fresh.out);
+  const now = entriesIn(await points(inst.name));
+  assert.equal(now.length, 5);
+  assert.ok(now.some((p) => p.payload.data === 'a later fact'));
+});
+
+test('a write that lands while the old collection is being copied stops the run, with that collection in place', async () => {
+  const inst = await install();
+  const doc = inst.before.find((p) => p.payload.id === 'ocean-tides');
+  let written = false;
+  qdrant.intercept = async (method, url) => {
+    if (written || method !== 'PUT' || !/_before_reindex_\d+\/points$/.test(url)) return undefined;
+    written = true;
+    // The server re-indexes a doc: one point goes, one with a new id comes, so the count is the same.
+    await qdrant.call('POST', `/collections/${inst.name}/points/delete?wait=true`, { points: [doc.id] });
+    await putPoint(inst.name, { ...doc, id: LATER });
+    return undefined;
+  };
+  const { code, out } = await reindex(inst);
+  assert.equal(written, true);
+  assert.equal(code, 1);
+  assert.match(out, /changed.*server/s);
+  assert.equal(await aliasTarget(inst.name), undefined);
+  assert.ok((await points(inst.name)).some((p) => p.id === LATER), 'the new point is still in use');
+});
+
+test('a write that lands during a later reindex stops it, with the alias where it was', async () => {
+  const inst = await install();
+  assert.equal((await reindex(inst)).code, 0);
+  const first = await aliasTarget(inst.name);
+  let written = false;
+  qdrant.intercept = async (method, url) => {
+    if (written || method !== 'PUT' || !url.endsWith('/points')) return undefined;
+    written = true;
+    await putPoint(inst.name, storedLater('all-minilm'));
+    return undefined;
+  };
+  const { code, out } = await reindex(inst, { model: 'mxbai-embed-large' });
+  assert.equal(written, true);
+  assert.equal(code, 1);
+  assert.match(out, /changed.*server/s);
+  assert.equal(await aliasTarget(inst.name), first);
+});
+
+test('an incomplete copy of the old collection stops the run, with that collection in place', async () => {
+  const inst = await install();
+  let dropped = false;
+  qdrant.intercept = async (method, url) => {
+    if (dropped || method !== 'PUT' || !/_before_reindex_\d+\/points$/.test(url)) return undefined;
+    dropped = true;
+    return { status: 200, body: { result: { operation_id: 0, status: 'completed' }, status: 'ok', time: 0 } };
+  };
+  const { code, out } = await reindex(inst);
+  assert.equal(dropped, true);
+  assert.equal(code, 1);
+  assert.match(out, /not a true copy.*--resume/s);
+  assertSamePoints(await points(inst.name), inst.before);
+
+  const resumed = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(resumed.code, 0, resumed.out);
+  await assertMigrated(inst);
+  assertSamePoints(await points(await savedCopy(inst)), inst.before);
+});
+
+test('--resume under another model is refused: one collection would hold the vectors of two', async () => {
+  const inst = await install();
+  failOnce((method, url, body) => method === 'PUT' && url.endsWith('/points') && body.includes(FACTS[1]));
+  assert.equal((await reindex(inst)).code, 1);
+  const { code, out } = await reindex(inst, { model: 'mxbai-embed-large', flags: ['--resume'] });
+  assert.equal(code, 1);
+  assert.match(out, /all-minilm.*mxbai-embed-large/s);
+});
+
+test('a collection that was in use is never deleted, even when its model comes round again', async () => {
+  const inst = await install();
+  assert.equal((await reindex(inst)).code, 0);
+  const first = await aliasTarget(inst.name);
+  await putPoint(inst.name, storedLater('all-minilm'));
+  const held = await points(first);
+  // Back to the old collection by hand, so the later fact is only in `first`.
+  await qdrant.call('POST', '/collections/aliases', {
+    actions: [{ delete_alias: { alias_name: inst.name } }, { create_alias: { alias_name: inst.name, collection_name: await savedCopy(inst) } }],
+  });
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  assert.ok((await collectionsOf(inst.name)).includes(first), 'kept');
+  assertSamePoints(await points(first), held);
+});
+
+test('a server that starts in that gap and creates an empty collection does not block the alias', async () => {
+  const inst = await install();
+  breakFirstAlias(async () => { await serverCreatesCollection(inst, 'all-minilm'); return undefined; });
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  await assertMigrated(inst);
+  assertSamePoints(await points(await savedCopy(inst)), inst.before);
+});
+
+test('a rebuilt collection that is missing an entry is never swapped in', async () => {
+  const inst = await install();
+  let dropped = false;
+  qdrant.intercept = async (method, url, body) => {
+    if (dropped || method !== 'PUT' || !url.endsWith('/points') || !body.includes(FACTS[1])) return undefined;
+    dropped = true;
+    return { status: 200, body: { result: { operation_id: 0, status: 'completed' }, status: 'ok', time: 0 } };
+  };
+  const { code, out } = await reindex(inst);
+  assert.equal(dropped, true);
+  assert.equal(code, 1);
+  assert.match(out, /holds 3 .*expected 4/);
+  assert.equal(await aliasTarget(inst.name), undefined);
+  assertSamePoints(await points(inst.name), inst.before, 'the live collection is untouched');
+});
+
+test('a run that fails partway through the rebuild continues with --resume, every entry once', async () => {
+  const inst = await install();
+  // The second doc: a repeated doc would show, since it gets a new id each time it is written.
+  let docs = 0;
+  failOnce((method, url, body) => method === 'PUT' && url.endsWith('/points') && body.includes('"type":"note"') && (docs += 1) === 2);
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 1, out);
+  assert.equal(JSON.parse(await readFile(inst.checkpoint, 'utf8')).processed_ids.length, 1, 'one doc was done');
+  assertSamePoints(await points(inst.name), inst.before, 'the live collection is untouched');
+
+  const resumed = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(resumed.code, 0, resumed.out);
+  await assertMigrated(inst);
+});
+
+// What versions up to 1.32.1 left behind: they got as far as phase 4, then stopped.
+async function leaveOldPartialRun(inst) {
+  await reindex(inst, { flags: ['--dry-run'] });
+  const state = JSON.parse(await readFile(inst.checkpoint, 'utf8'));
+  const target = `${inst.name}_4dc56b82`; // sha8 of ollama:all-minilm
+  state.target_collection = target;
+  await createCollection(target, 384);
+  await qdrant.call('PUT', `/collections/${target}/points?wait=true`, {
+    points: [
+      { id: 1, vector: vectorFor('tides', 384), payload: { id: 'ocean-tides', userId: USER, data: 'tides' } },
+      { id: 2, vector: vectorFor('bread', 384), payload: { id: 'bread-oven', userId: USER, data: 'bread' } },
+      { id: 3, vector: vectorFor('stamp', 384), payload: { id: STAMP_ID, userId: '_um_system', data: 'embedding-stamp', stamp: { memory: { config: { embedder: { config: { apiKey: KEY } } } }, collection: target } } },
+    ],
+  });
+  state.phase_completed = 4;
+  state.snapshot = { vault_paths: ['authored/ocean-tides.md', 'authored/bread-oven.md'], fact_ids: [] };
+  state.processed_ids = [...state.snapshot.vault_paths];
+  await writeFile(inst.checkpoint, JSON.stringify(state));
+  return target;
+}
+
+test('a new run replaces what an earlier partial run left: no doubled docs, no stored key', async () => {
+  const inst = await install({ facts: [] });
+  const target = await leaveOldPartialRun(inst);
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  await assertMigrated(inst, { facts: [] });
+  assert.equal((await collectionsOf(inst.name)).includes(target), false, 'removed, not left beside the new one');
+  for (const name of await collectionsOf(inst.name)) assert.doesNotMatch(JSON.stringify(await points(name)), /must-not-be-stored/);
+});
+
+test('--resume refuses an earlier run whose stamp is damaged, and says how to clear it', async () => {
+  const inst = await install({ facts: [] });
+  await leaveOldPartialRun(inst);
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 1);
+  assert.match(out, /without --resume/);
+  assert.equal(await aliasTarget(inst.name), undefined);
+  assertSamePoints(await points(inst.name), inst.before, 'the live collection is untouched');
+});
+
+test('the wrong MEM0_USER_ID is refused before anything is built: the server would not see the result', async () => {
+  const inst = await install();
+  const { code, out } = await reindex(inst, { env: { MEM0_USER_ID: 'someone-else' } });
+  assert.equal(code, 1);
+  assert.match(out, /MEM0_USER_ID/);
+  assert.deepEqual(await collectionsOf(inst.name), [inst.name]);
+  assert.equal(existsSync(inst.checkpoint), false);
+});
+
+test('a missing collection is refused, not created', async () => {
+  const inst = await install();
+  await qdrant.call('DELETE', `/collections/${inst.name}`);
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 1);
+  assert.match(out, /does not exist/);
+  assert.deepEqual(await collectionsOf(inst.name), []);
+});

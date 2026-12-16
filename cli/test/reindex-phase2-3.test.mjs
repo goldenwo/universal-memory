@@ -35,18 +35,33 @@ function makeEmbed() {
 test('Phase 3 rebuilds entries; writes checkpoint after each', async () => {
   const writes = [];
   const newMemory = makeMemory();
-  // Capture the metadata.id from each upsert point payload.
-  const _qdrantClient = { upsert: async (_col, { points }) => { writes.push(points[0].payload.id); } };
+  const _qdrantClient = { upsert: async (_col, { points }) => { writes.push(points[0]); } };
+  const fact = { data: 'text', surfaces: ['mcp'], dedupCount: 3, createdAt: '2026-01-02T00:00:00.000Z' };
   const state = { schema_version: 1, snapshot: { vault_paths: ['a.md', 'b.md'], fact_ids: ['f1'] }, processed_ids: [] };
   const checkpoint = { write: async () => {} };
   await runPhase3Rebuild({
     newMemory, state, checkpoint,
-    vault: { read: async (p) => (p.endsWith('.md') ? vaultDoc(p) : { frontmatter: { id: p }, body: 'text' }) },
+    vault: { read: async (p) => vaultDoc(p), readFact: async (id) => ({ id, payload: fact }) },
     _qdrantClient,
     _embedProviderOverride: makeEmbed(),
   });
-  assert.deepEqual(writes.sort(), ['a', 'b', 'f1'], 'a vault doc is stored under its frontmatter id');
+  assert.deepEqual(writes.map((p) => p.payload.id ?? p.id).sort(), ['a', 'b', 'f1'], 'a vault doc is stored under its frontmatter id');
+  assert.deepEqual(writes.find((p) => p.id === 'f1'), { id: 'f1', vector: [0, 0, 0], payload: fact }, 'a fact is the same point with a new vector');
   assert.equal(state.phase_completed, 3);
+});
+
+test('Phase 3 reports a fact with no text and does not count it as rebuilt', async () => {
+  const lines = [];
+  const state = { schema_version: 1, snapshot: { vault_paths: [], fact_ids: ['f1'] }, processed_ids: [] };
+  await runPhase3Rebuild({
+    newMemory: makeMemory(), state, checkpoint: { write: async () => {} },
+    vault: { readFact: async (id) => ({ id, payload: { project: 'p' } }) },
+    _qdrantClient: { upsert: async () => assert.fail('there is nothing to embed') },
+    _embedProviderOverride: makeEmbed(),
+    out: { write: (s) => lines.push(s) },
+  });
+  assert.equal(state.skipped, 1);
+  assert.match(lines.join(''), /skipped f1: no_text/);
 });
 
 // Issue #37 audit follow-up: the conditional read at rebuildOne (`frontmatter.userId

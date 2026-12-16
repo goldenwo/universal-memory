@@ -1,0 +1,217 @@
+// cli/lib/collections.mjs — what a reindex does to Qdrant's collections and aliases.
+//
+// The server reads one public name (QDRANT_COLLECTION, `memories` by default). On a standard
+// install that name is a collection the server created; after a reindex it is an alias for
+// `memories_<hash>_<time>`. Qdrant refuses an alias while a collection has the name and cannot rename a
+// collection, so the first move takes four steps: copy the old collection to another name, check
+// the copy, delete the original, create the alias. Between the last two the name answers to
+// nothing, for milliseconds and with the server stopped. Every entry is then in the copy and,
+// re-embedded, in the new collection; a run that dies there is finished with --resume. Every
+// later reindex moves the alias in one atomic request.
+//
+// Two rules keep entries safe. A collection that was ever in use is not deleted, except the
+// original in that first move, after its copy has been checked. And the entries in use must be
+// the ones the run started from, by `fingerprint`: a server that wrote in between, during a pause
+// or because it was not stopped, would have its writes left behind.
+//
+// Nothing here goes through mem0: opening a mem0 Memory creates the collection when it is
+// missing, which in that gap would put an empty one back under the public name.
+
+import { createHash } from 'node:crypto';
+import { SYSTEM_METADATA_IDS } from '../../server/lib/system-docs.mjs';
+
+const BATCH = 100;
+const ALIAS_ATTEMPTS = 3;
+
+// UM's own records (the embedding stamp) are not entries.
+const NOT_SYSTEM = SYSTEM_METADATA_IDS.map((value) => ({ key: 'id', match: { value } }));
+
+/** A refusal that already says everything; anything else gets the state of the move added. */
+class Refusal extends Error {}
+
+const reasonOf = (err) => err?.data?.status?.error ?? err?.message ?? String(err);
+
+/**
+ * The part of a mem0 Memory that UM's own read and write paths use: where the collection is.
+ *
+ * @param {{ host: string, port: number }} server
+ * @param {string} collectionName
+ */
+export const memoryAt = ({ host, port }, collectionName) =>
+  ({ config: { vectorStore: { config: { host, port, collectionName } } } });
+
+/**
+ * @param {object} client - A `@qdrant/js-client-rest` client.
+ * @param {{ write: (s: string) => void }} out - Where removals are reported.
+ */
+export function createCollections(client, out) {
+  // From the list: GET /collections/<name>/exists is missing before Qdrant 1.8.
+  const exists = async (name) => (await client.getCollections()).collections.some((c) => c.name === name);
+  const countAll = async (name) => (await client.count(name, { exact: true })).count;
+
+  /** Every point of `name`, in batches. */
+  async function* batches(name, request) {
+    let offset;
+    do {
+      const page = await client.scroll(name, { limit: BATCH, offset, with_payload: true, with_vector: false, ...request });
+      if (page.points.length > 0) yield page.points;
+      offset = page.next_page_offset;
+    } while (offset != null);
+  }
+
+  /** Changes when an entry of `name` is added, removed or altered. */
+  async function fingerprint(name) {
+    const seen = [];
+    for await (const points of batches(name, { filter: { must_not: NOT_SYSTEM } })) {
+      for (const { id, payload } of points) {
+        seen.push(`${id} ${JSON.stringify(Object.entries(payload ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)))}`);
+      }
+    }
+    return createHash('sha256').update(seen.sort().join('\n')).digest('hex');
+  }
+
+  /** What `name` is: `alias` (of `collection`), `collection` (itself) or `missing`. */
+  async function resolve(name) {
+    const { aliases } = await client.getAliases();
+    const alias = aliases.find((a) => a.alias_name === name);
+    if (alias) return { kind: 'alias', collection: alias.collection_name };
+    return await exists(name) ? { kind: 'collection', collection: name } : { kind: 'missing', collection: null };
+  }
+
+  /** The number of entries in `name`, one user's when `userId` is given. */
+  async function count(name, { userId } = {}) {
+    const must = userId === undefined ? [] : [{ key: 'userId', match: { value: userId } }];
+    return (await client.count(name, { exact: true, filter: { must, must_not: NOT_SYSTEM } })).count;
+  }
+
+  /** An empty collection set up like `source`, for vectors of `size` (omitted: the same size). */
+  async function createLike(source, name, size) {
+    const { vectors, sparse_vectors, on_disk_payload } = (await client.getCollection(source)).config.params;
+    await client.createCollection(name, { vectors: { ...vectors, size: size ?? vectors.size }, sparse_vectors, on_disk_payload });
+  }
+
+  /**
+   * Deletes what earlier reindexes of `alias` left unfinished. A rebuilt collection gets its stamp
+   * when it is complete, and a server stamps any collection it opens, so one without a readable
+   * stamp was never in use. Versions up to 1.32.1 stored a damaged stamp that could hold provider
+   * API keys; those go too.
+   */
+  async function deleteUnfinished(alias) {
+    const { aliases } = await client.getAliases();
+    for (const { name } of (await client.getCollections()).collections) {
+      const rebuilt = name.startsWith(`${alias}_`) && /^[0-9a-f]{8}(_\d{17})?$/.test(name.slice(alias.length + 1));
+      if (!rebuilt || aliases.some((a) => a.collection_name === name)) continue;
+      const { points } = await client.scroll(name, { limit: BATCH, filter: { must: NOT_SYSTEM }, with_payload: true });
+      if (points.some((p) => typeof p.payload?.stamp?.provider === 'string')) continue;
+      out.write(`[reindex] removing ${name}, left unfinished by an earlier reindex\n`);
+      await client.deleteCollection(name);
+    }
+  }
+
+  /** The empty collection to rebuild `alias` into, for vectors of `size`. */
+  async function createTarget({ alias, target, size }) {
+    await deleteUnfinished(alias);
+    await createLike(alias, target, size);
+  }
+
+  /**
+   * Whether the collection `name` is not the one that was copied to `saved`, but another that a
+   * server created in the gap. The original holds nearly all of its copy's entries.
+   */
+  async function isRecreated(name, saved) {
+    let entries = 0;
+    let present = 0;
+    for await (const points of batches(saved, { filter: { must_not: NOT_SYSTEM }, with_payload: false })) {
+      entries += points.length;
+      present += (await client.retrieve(name, { ids: points.map((p) => p.id), with_payload: false })).length;
+    }
+    return present * 2 < entries;
+  }
+
+  /** The copy an unfinished first move left, when `alias` is a collection a server created since. */
+  async function findInterrupted(alias) {
+    const copies = (await client.getCollections()).collections.map((c) => c.name).filter((n) => n.startsWith(`${alias}_before_reindex_`));
+    const latest = copies.sort().at(-1);
+    return latest !== undefined && await isRecreated(alias, latest) ? latest : null;
+  }
+
+  /** Copies the collection `name` to `savedAs`, checks the copy, then deletes `name`. */
+  async function setAside(name, savedAs, expected) {
+    if (await exists(savedAs) && await fingerprint(savedAs) === expected && await isRecreated(name, savedAs)) {
+      const entries = await count(name);
+      if (entries > 0) {
+        throw new Refusal(
+          `${name} was created again after its entries were saved in ${savedAs}, and ${entries} entries were written to it since. ` +
+          `Nothing was changed. If you do not need those, delete the collection ${name} in Qdrant and run again with --resume`,
+        );
+      }
+    } else {
+      await requireUnchanged(name, expected);
+      if (!await exists(savedAs)) await createLike(name, savedAs);
+      for await (const points of batches(name, { with_vector: true })) {
+        await client.upsert(savedAs, { wait: true, points: points.map(({ id, vector, payload }) => ({ id, vector, payload })) });
+      }
+      if (await fingerprint(savedAs) !== expected) throw new Error(`${savedAs} is not a true copy of ${name}`);
+      // Again, right before the delete: the copying took time.
+      await requireUnchanged(name, expected);
+    }
+    await client.deleteCollection(name);
+  }
+
+  /** Refuses when the entries in `name` are not the ones the run started from. */
+  async function requireUnchanged(name, expected) {
+    if (await fingerprint(name) === expected) return;
+    throw new Refusal(
+      `the entries in ${name} changed after this reindex read them, so the rebuilt collection is out of date; ${name} is still in use. ` +
+      'Stop the server, keep it stopped, and run again without --resume',
+    );
+  }
+
+  /**
+   * Points `alias` at `collection`. When a collection has that name, it is moved to `savedAs`
+   * first (see the top of this file). `expected` is the fingerprint of the entries in use when
+   * the rebuild read them.
+   *
+   * @returns {Promise<string|null>} the collection that still holds the old entries
+   */
+  async function updateAlias({ alias, collection, savedAs, expected }) {
+    for (let attempt = 1; ; attempt += 1) {
+      const now = await resolve(alias);
+      // Done already: an earlier run stopped between the alias and its checkpoint.
+      if (now.collection === collection) return await exists(savedAs) ? savedAs : null;
+      let oldEntries = now.collection ?? savedAs;
+      try {
+        if (now.kind === 'alias') await requireUnchanged(alias, expected);
+        if (now.kind === 'collection') {
+          await setAside(alias, savedAs, expected);
+          oldEntries = savedAs;
+        }
+        await client.updateCollectionAliases({
+          actions: [
+            { delete_alias: { alias_name: alias } },
+            { create_alias: { alias_name: alias, collection_name: collection } },
+          ],
+        });
+      } catch (err) {
+        if (err instanceof Refusal) throw err;
+        // The name is a collection again: a container that keeps restarting can create an empty
+        // one between the delete and the alias. The status differs by Qdrant version.
+        if (/already exists/i.test(reasonOf(err)) && attempt < ALIAS_ATTEMPTS) continue;
+        throw new Error(
+          `could not point ${alias} at the rebuilt collection: ${reasonOf(err)}. ` +
+          `No entry is lost: the old ones are in ${oldEntries}, the rebuilt ones in ${collection}. ` +
+          'Run the same command again with --resume added to finish',
+          { cause: err },
+        );
+      }
+      return await exists(oldEntries) ? oldEntries : null;
+    }
+  }
+
+  /** Deletes `name` if it is there and holds nothing at all. */
+  async function deleteIfEmpty(name) {
+    if (await exists(name) && await countAll(name) === 0) await client.deleteCollection(name);
+  }
+
+  return { resolve, count, fingerprint, requireUnchanged, createTarget, findInterrupted, updateAlias, deleteIfEmpty };
+}

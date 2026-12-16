@@ -24,7 +24,7 @@ function enumeratorOf(items) {
   return { calls, listAll };
 }
 
-test('createVaultAdapter: fact-only read enumerates via umGetAll at FULL_SCAN_LIMIT and caches', async () => {
+test('createVaultAdapter: readFact enumerates via umGetAll at FULL_SCAN_LIMIT and caches', async () => {
   const oldMemory = { tag: 'old' };
   const { calls, listAll } = enumeratorOf([
     { id: 'f1', memory: 'fact one', metadata: { lane: 'work' } },
@@ -32,25 +32,38 @@ test('createVaultAdapter: fact-only read enumerates via umGetAll at FULL_SCAN_LI
   ]);
   const vault = await createVaultAdapter({ vaultDir: '/nowhere', oldMemory, userId: 'op', _listAll: listAll });
 
-  const doc = await vault.read('f2');
-  assert.deepEqual(doc, { frontmatter: { id: 'f2' }, body: 'fact two' });
+  const fact = await vault.readFact('f2');
+  assert.deepEqual(fact, { id: 'f2', payload: { data: 'fact two' } });
   // Scope + cap pin: the exact args the #231 conversion must send.
   assert.equal(calls.length, 1);
   assert.equal(calls[0].mem, oldMemory);
   assert.deepEqual(calls[0].args, { userId: 'op', limit: FULL_SCAN_LIMIT });
 
   // Cache pin: a second fact-only read must NOT re-enumerate.
-  await vault.read('f1');
+  await vault.readFact('f1');
   assert.equal(calls.length, 1);
 
-  await assert.rejects(() => vault.read('missing-id'), /not found in oldMemory/);
+  await assert.rejects(() => vault.readFact('missing-id'), /not found in oldMemory/);
+});
+
+test('createVaultAdapter: readFact gives back the payload exactly as Qdrant holds it, through umGetAll\'s real projection', async () => {
+  const payload = {
+    data: 'a fact', hash: 'h', userId: 'op', createdAt: '2026-01-02T00:00:00.000Z', updatedAt: '2026-01-03T00:00:00.000Z',
+    valid_from: '2026-01-02T00:00:00.000Z', project: 'p', lane: 'work', surfaces: ['mcp', 'claude-code'], projects: ['p'],
+    dedupCount: 2, dedupVersion: 1, status: 'superseded', supersededBy: 'f9',
+  };
+  const client = { scroll: async () => ({ points: [{ id: 'f1', payload }] }) };
+  const listAll = (mem, args) => umGetAll(mem, args, { getClient: async () => client });
+  const oldMemory = { config: { vectorStore: { config: { collectionName: 'c' } } } };
+  const vault = await createVaultAdapter({ vaultDir: '/nowhere', oldMemory, userId: 'op', _listAll: listAll });
+  assert.deepEqual(await vault.readFact('f1'), { id: 'f1', payload });
 });
 
 test('createVaultAdapter: a saturated enumeration throws — never a silently truncated snapshot', async () => {
   const big = Array.from({ length: FULL_SCAN_LIMIT }, (_, i) => ({ id: `p${i}`, memory: 'x' }));
   const { listAll } = enumeratorOf(big);
   const vault = await createVaultAdapter({ vaultDir: '/nowhere', oldMemory: {}, userId: 'op', _listAll: listAll });
-  await assert.rejects(() => vault.read('p1'), /saturated at FULL_SCAN_LIMIT/);
+  await assert.rejects(() => vault.readFact('p1'), /saturated at FULL_SCAN_LIMIT/);
 });
 
 test('wrapOldMemoryForReindex.listFactIds: same enumeration contract; vault-backed entries excluded; other methods delegate', async () => {
