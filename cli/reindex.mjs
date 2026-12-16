@@ -120,6 +120,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ProviderError } from '../server/lib/provider/errors.mjs';
 import { umAdd } from '../server/lib/add.mjs';
+import { expectedEmbeddingDim } from '../server/lib/embed.mjs';
 import { umGetAll, FULL_SCAN_LIMIT } from '../server/lib/mem0-read.mjs';
 import { parseFrontmatter } from '../server/lib/frontmatter.mjs';
 import { resolveHistoryDbPath } from '../server/lib/history-db-path.mjs';
@@ -296,6 +297,34 @@ async function probeServer(fetchFn, url) {
 }
 
 /**
+ * The vector size the rebuilt collection and its stamp will have: the server's own rule, so the
+ * server accepts the stamp at its next boot. A self-hosted model is measured with one probe
+ * embed. Refuses when the size cannot be known, before anything is re-embedded.
+ *
+ * @param {object} params
+ * @param {Record<string, string|undefined>} params.env
+ * @param {{ embedder: { embed: (text: string) => Promise<number[]> } }} params.memory
+ *   Any Memory built from `env`; only its embedder is used.
+ * @returns {Promise<number>}
+ */
+export async function resolveTargetDim({ env, memory }) {
+  const provider = env.UM_EMBEDDING_PROVIDER;
+  const model = env.UM_EMBEDDING_MODEL;
+  const dim = await expectedEmbeddingDim({
+    provider,
+    model,
+    measure: async () => (await memory.embedder.embed('_um_dim_probe'))?.length,
+  });
+  if (dim === undefined) {
+    throw new Error(
+      `cannot tell the vector size of ${provider}/${model}; the server would refuse to start on the result. ` +
+      'Check UM_EMBEDDING_MODEL, or add the model to server/lib/pricing.mjs',
+    );
+  }
+  return dim;
+}
+
+/**
  * Phase 1 (validate) — see file header for the three gates.
  *
  * @param {object} params
@@ -306,6 +335,8 @@ async function probeServer(fetchFn, url) {
  *   `UM_EMBEDDING_PROVIDER`/`UM_EMBEDDING_MODEL`/`UM_VAULT_DIR`.
  * @param {{ priceFor: (provider: string, model: string) => { in: number, out: number, type: string, dim?: number } }} params.pricing
  *   Pricing module; `priceFor(provider, model)` shape matches `server/lib/pricing.mjs`.
+ * @param {number} [params.toDim]
+ *   Vector size of the new model, from `resolveTargetDim`. Omitted → the pricing entry's `dim`.
  * @param {string} [params.serverProbeUrl='http://localhost:6335']
  * @param {boolean} params.noServerProbe
  * @param {boolean} params.confirmInteractive
@@ -322,6 +353,7 @@ export async function runPhase1Validate({
   stamp,
   env,
   pricing,
+  toDim,
   serverProbeUrl = DEFAULT_SERVER_PROBE_URL,
   noServerProbe,
   confirmInteractive,
@@ -339,7 +371,7 @@ export async function runPhase1Validate({
   // provider+model equality. Dim is also recorded on the checkpoint for DE11's
   // swap phase.
   const toPrice = pricing.priceFor(toProvider, toModel);
-  const toShape = { provider: toProvider, model: toModel, dim: toPrice?.dim };
+  const toShape = { provider: toProvider, model: toModel, dim: toDim ?? toPrice?.dim };
 
   // No-op gate: stamp already matches env on (provider, model[, dim]). Refuse —
   // there is nothing to reindex.
@@ -796,9 +828,11 @@ export { runPhase4Stamp, runPhase5Swap, runPhase6Verify, runPhase7Report };
  * @param {object} params
  * @param {object} params.env         - Process env (UM_EMBEDDING_PROVIDER, etc.).
  * @param {string} params.collection  - Qdrant collection name.
+ * @param {number} [params.dim]       - Vector size to create the collection at. Omitted → the
+ *   embedder config's size, or mem0's own measurement when that states none.
  * @returns {Promise<object>}         - Live mem0ai Memory instance.
  */
-export async function createMemoryInstance({ env, collection }) {
+export async function createMemoryInstance({ env, collection, dim }) {
   const { Memory } = await import('mem0ai/oss');
   const { getEmbedderConfig } = await import('../server/lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../server/lib/facts.mjs');
@@ -813,6 +847,7 @@ export async function createMemoryInstance({ env, collection }) {
         // As the server reads it: a malformed QDRANT_PORT throws rather than meaning 6333.
         port: requireCheckedKnob('QDRANT_PORT', env),
         collectionName: collection,
+        dimension: dim,
       },
     },
     llm: getFactsLlmConfig(env),
@@ -1015,6 +1050,7 @@ export async function runReindex(opts) {
       stamp: oldStamp,
       env,
       pricing,
+      toDim: await resolveTargetDim({ env, memory: oldMemory }),
       noServerProbe,
       // confirmInteractive=true means "operator pre-approved via --confirm,
       // skip the prompt" (per phase 1's JSDoc at line 305-307). Pass the
@@ -1037,7 +1073,12 @@ export async function runReindex(opts) {
   const newMemory = await createMemoryInstance({
     env,
     collection: state.target_collection,
+    dim: state.to.dim,
   });
+  // Wait until mem0 has created the collection: phase 3 writes through its own client and can
+  // get there first. As in the server's warmup, this public call is also what surfaces an init
+  // error the constructor swallowed.
+  await newMemory.getAll({ filters: { user_id: '__warmup__' }, topK: 1 });
   const newStamp = createStampClient({ memory: newMemory });
   const vault = await createVaultAdapter({ vaultDir, oldMemory, userId });
 
