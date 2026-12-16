@@ -2002,7 +2002,8 @@ assert_contains "T33c: explains the consequence" "$T33C_OUT" "cannot capture aga
 # pre-flight — and name in its error messages — an image nobody deploys.
 echo ""
 echo "=== T26: --upgrade fallback image ref matches docker-compose.yml ==="
-T26_COMPOSE_REF=$(grep -E '^\s+image:\s+\$\{UM_IMAGE' "$SCRIPT_DIR/docker-compose.yml" | sed 's/^[[:space:]]*image:[[:space:]]*//')
+# Every service on the server's image (the Ollama relay runs it too) names the same ref.
+T26_COMPOSE_REF=$(grep -E '^\s+image:\s+\$\{UM_IMAGE' "$SCRIPT_DIR/docker-compose.yml" | sed 's/^[[:space:]]*image:[[:space:]]*//' | sort -u)
 T26_INSTALL_REF=$(grep -oE '\$\{UM_IMAGE:-ghcr\.io[^}]*\}[^"]*' "$INSTALL_SH" | head -1)
 if [ -n "$T26_COMPOSE_REF" ] && [ "$T26_INSTALL_REF" = "$T26_COMPOSE_REF" ]; then
   pass "T26: install.sh fallback ref matches docker-compose.yml image line"
@@ -3209,6 +3210,234 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$T/repo/installer/install-cli.sh"
 TQ_OUT=$(env -i PATH="$T/bin:/usr/bin:/bin" _UM_REPO_ROOT="$T/repo" HOME="$T/home" FAKE_DOCKER_LOG="$T/docker.log" \
   _UM_HEALTH_POLL_ATTEMPTS=1 MEM0_MCP_PORT=6335 bash "$TQ_SH" --upgrade 2>&1) || true
 _tq_paste "CLI refresh" "Re-run it yourself:" "bash " "$TQ_OUT" "$T/repo/installer/install-cli.sh"
+
+# ─── TPV: the chosen model providers reach the container ─────────────────────
+# The container's configuration is server/.env plus the few values compose pins.
+# The .env writer listed none of the provider settings the wizard exports, so a
+# "Local-only (Ollama)" install ran on openai; the interactive path also insisted
+# on an OpenAI key first. And http://localhost:11434, the address the wizard
+# probes from this machine, is the container itself once it is in .env.
+#
+# _tpv_setup <dir> [os] [docker engine's OS]: a fresh tree with fake uname, a
+# docker that logs its calls to <dir>/docker.log, and a curl that logs to
+# <dir>/curl.log. The defaults are a native Linux engine.
+_tpv_setup() {
+  mkdir -p "$1/vault" "$1/plugins" "$1/home" "$1/real"; touch "$1/home/.bashrc" "$1/curl.log"
+  make_fakebin "$1/bin" 200; make_fake_docker_envcheck "$1/real"; mv "$1/bin/curl" "$1/real/curl"
+  _make_identity "$1/bin" 1000 1000 "${2:-Linux}"
+  cat > "$1/bin/docker" <<FAKE
+#!/usr/bin/env bash
+if [[ "\$*" == *OperatingSystem* ]]; then echo "${3:-Ubuntu 24.04.2 LTS}"; exit 0; fi
+exec "$1/real/docker" "\$@"
+FAKE
+  cat > "$1/bin/curl" <<FAKE
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$1/curl.log"
+exec "$1/real/curl" "\$@"
+FAKE
+  chmod +x "$1/bin/docker" "$1/bin/curl"
+  make_isolated_server "$1/server" >/dev/null
+}
+# _tpv_run <dir> [VAR=value ...] [-- <install.sh args>]: an install with nothing
+# from this shell's environment, so a provider or key set here cannot help.
+_tpv_run() {
+  local t="$1" vars=(); shift
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do vars+=("$1"); shift; done
+  [ $# -gt 0 ] && shift
+  env -i PATH="$t/bin:/usr/bin:/bin" _UM_REPO_ROOT="$REPO_ROOT" HOME="$t/home" SHELL=/bin/bash \
+    CLAUDE_PLUGINS_DIR="$t/plugins" FAKE_DOCKER_LOG="$t/docker.log" MEM0_USER_ID=testuser \
+    MEM0_MCP_PORT=6335 UM_VAULT_DIR="$t/vault" ${vars[@]+"${vars[@]}"} bash "$t/server/install.sh" "$@" 2>&1
+}
+# _tpv_env <dir> <key|key...>: those settings as compose reads them from .env
+# (the last line for a key), in the order asked for, on one line.
+_tpv_env() {
+  local k out=""
+  for k in $(echo "$2" | tr '|' ' '); do
+    out+="$(grep -E "^$k=" "$1/server/.env" 2>/dev/null | tail -1) "
+  done
+  printf '%s' "$out"
+}
+TPV_KEYS="UM_EMBEDDING_PROVIDER|UM_SUMMARIZER_PROVIDER|UM_FACTS_PROVIDER|OLLAMA_HOST|COMPOSE_PROFILES"
+TPV_OLLAMA="UM_EMBEDDING_PROVIDER=ollama UM_SUMMARIZER_PROVIDER=ollama UM_FACTS_PROVIDER=ollama"
+
+echo ""
+echo "=== TPV1: the wizard's Ollama choice lands in .env and survives a re-run ==="
+T="$TMPROOT/tpv1"; _tpv_setup "$T"
+TPV_WANT="$TPV_OLLAMA OLLAMA_HOST=http://host.docker.internal:11434 COMPOSE_PROFILES=ollama-relay "
+# What installer/wizard-lib.sh exports for choice 3, on the interactive path it
+# runs. The only answer fed is the shell-profile one: an OpenAI key prompt finds
+# stdin at its end and fails the install.
+TPV_RC=0
+# shellcheck disable=SC2086  # the three assignments are separate words
+TPV_OUT=$(printf 'Y\n' | _tpv_run "$T" $TPV_OLLAMA OLLAMA_HOST=http://localhost:11434) || TPV_RC=$?
+assert_exit_zero "TPV1: an interactive Ollama install finishes" "$TPV_RC"
+assert_not_contains "TPV1: no OpenAI key asked for" "$TPV_OUT" "OpenAI API key"
+assert_not_contains "TPV1: no warning about an OpenAI key" "$TPV_OUT" "OPENAI_API_KEY does not start"
+assert_eq "TPV1: providers and an address the container can use are in .env" "$(_tpv_env "$T" "$TPV_KEYS")" "$TPV_WANT"
+# Re-runs with nothing exported: --yes, then answering [B]ackup and [O]verwrite.
+TPV_RC=0; _tpv_run "$T" -- --yes </dev/null > "$T/rerun.out" || TPV_RC=$?
+assert_exit_zero "TPV1 re-run --yes: finishes" "$TPV_RC"
+assert_eq "TPV1 re-run --yes: keeps them" "$(_tpv_env "$T" "$TPV_KEYS")" "$TPV_WANT"
+assert_not_contains "TPV1 re-run --yes: does not say summaries are off" "$(cat "$T/rerun.out")" "summaries will be skipped"
+for answer in B O; do
+  TPV_RC=0; printf '%s\n' "$answer" | _tpv_run "$T" > "$T/rerun.out" || TPV_RC=$?
+  assert_exit_zero "TPV1 re-run [$answer]: finishes without asking for a key" "$TPV_RC"
+  assert_eq "TPV1 re-run [$answer]: keeps them" "$(_tpv_env "$T" "$TPV_KEYS")" "$TPV_WANT"
+done
+assert_eq "TPV1: each setting is written once" \
+  "$(grep -cE "^($TPV_KEYS)=" "$T/server/.env")" "5"
+
+echo ""
+echo "=== TPV2: the Ollama address is the one the container reaches ==="
+# <given>|<written>|<relay: yes or no>. Ollama's own OLLAMA_HOST syntax has no
+# scheme and uses 0.0.0.0 for "every interface"; the server needs a URL.
+for case in \
+  "|http://host.docker.internal:11434|yes" \
+  "http://localhost:11434/|http://host.docker.internal:11434|yes" \
+  "http://127.0.0.1:11500|http://host.docker.internal:11500|yes" \
+  "http://[::1]:11434|http://host.docker.internal:11434|yes" \
+  "0.0.0.0|http://host.docker.internal:11434|yes" \
+  "0.0.0.0:11500|http://host.docker.internal:11500|yes" \
+  "http://host.docker.internal:11434|http://host.docker.internal:11434|yes" \
+  "gpu-box|http://gpu-box:11434|no" \
+  "http://gpu-box:11434|http://gpu-box:11434|no" \
+  "https://ollama.example.com|https://ollama.example.com|no" \
+  "http://localhost.example.com:11434|http://localhost.example.com:11434|no"; do
+  IFS='|' read -r given want relay <<< "$case"
+  T="$TMPROOT/tpv2"; rm -rf "$T"; _tpv_setup "$T"
+  # shellcheck disable=SC2086
+  _tpv_run "$T" $TPV_OLLAMA OLLAMA_HOST="$given" -- --yes </dev/null >/dev/null || true
+  [ "$relay" = yes ] && want="$want COMPOSE_PROFILES=ollama-relay"
+  assert_eq "TPV2: '${given:-unset}'" "$(_tpv_env "$T" "OLLAMA_HOST|COMPOSE_PROFILES" | sed 's/ *$//')" "OLLAMA_HOST=$want"
+done
+
+echo ""
+echo "=== TPV3: only a native Linux engine gets the relay ==="
+for case in "Darwin|Docker Desktop" "MINGW64_NT-10.0-26100|Docker Desktop" "Linux|Docker Desktop"; do
+  IFS='|' read -r os engine <<< "$case"
+  T="$TMPROOT/tpv3"; rm -rf "$T"; _tpv_setup "$T" "$os" "$engine"
+  # shellcheck disable=SC2086
+  _tpv_run "$T" $TPV_OLLAMA OLLAMA_HOST=http://localhost:11434 -- --yes </dev/null >/dev/null || true
+  assert_eq "TPV3: $os, $engine" "$(_tpv_env "$T" "OLLAMA_HOST|COMPOSE_PROFILES")" "OLLAMA_HOST=http://host.docker.internal:11434  "
+done
+
+echo ""
+echo "=== TPV4: one provider per surface: the choices and their keys ==="
+TPV_MIX="UM_EMBEDDING_PROVIDER=google UM_SUMMARIZER_PROVIDER=anthropic UM_FACTS_PROVIDER=openai"
+TPV_MIX_KEYS="UM_EMBEDDING_PROVIDER|UM_SUMMARIZER_PROVIDER|UM_FACTS_PROVIDER|OPENAI_API_KEY|ANTHROPIC_API_KEY|GOOGLE_API_KEY"
+TPV_WANT="$TPV_MIX OPENAI_API_KEY=sk-mix ANTHROPIC_API_KEY=sk-ant-mix GOOGLE_API_KEY=AIzaMix "
+T="$TMPROOT/tpv4"; _tpv_setup "$T"
+TPV_RC=0
+# shellcheck disable=SC2086
+TPV_OUT=$(_tpv_run "$T" $TPV_MIX OPENAI_API_KEY=sk-mix ANTHROPIC_API_KEY=sk-ant-mix GOOGLE_API_KEY=AIzaMix \
+  -- --yes </dev/null) || TPV_RC=$?
+assert_exit_zero "TPV4: install finishes" "$TPV_RC"
+assert_eq "TPV4: choices and keys are in .env" "$(_tpv_env "$T" "$TPV_MIX_KEYS")" "$TPV_WANT"
+assert_not_contains "TPV4: the Anthropic key is not printed" "$TPV_OUT" "sk-ant-mix"
+assert_not_contains "TPV4: the Google key is not printed" "$TPV_OUT" "AIzaMix"
+# --yes takes the OpenAI key from the environment (the TEOF --yes case), the rest from .env.
+_tpv_run "$T" OPENAI_API_KEY=sk-mix -- --yes </dev/null > "$T/rerun.out" || true
+assert_eq "TPV4 re-run: keeps them" "$(_tpv_env "$T" "$TPV_MIX_KEYS")" "$TPV_WANT"
+_tpv_run "$T" OPENAI_API_KEY=sk-mix ANTHROPIC_API_KEY=sk-ant-new -- --yes </dev/null > "$T/rerun.out" || true
+assert_contains "TPV4 re-run: a new key replaces the old one" "$(_tpv_env "$T" "$TPV_MIX_KEYS")" "ANTHROPIC_API_KEY=sk-ant-new"
+# The UM_ names the server prefers count too.
+T="$TMPROOT/tpv4b"; _tpv_setup "$T"
+_tpv_run "$T" UM_EMBEDDING_PROVIDER=google UM_SUMMARIZER_PROVIDER=anthropic UM_FACTS_PROVIDER=anthropic \
+  UM_ANTHROPIC_API_KEY=sk-ant-um GEMINI_API_KEY=AIzaGem -- --yes </dev/null >/dev/null || true
+assert_eq "TPV4: UM_ANTHROPIC_API_KEY and GEMINI_API_KEY are written under their own names" \
+  "$(_tpv_env "$T" "UM_ANTHROPIC_API_KEY|GEMINI_API_KEY")" "UM_ANTHROPIC_API_KEY=sk-ant-um GEMINI_API_KEY=AIzaGem "
+
+echo ""
+echo "=== TPV5: settings of a provider nobody chose stay out of .env ==="
+# Claude Code users often export ANTHROPIC_API_KEY, and Ollama users OLLAMA_HOST.
+T="$TMPROOT/tpv5"; _tpv_setup "$T"
+_tpv_run "$T" OPENAI_API_KEY=sk-testkey12345 ANTHROPIC_API_KEY=sk-ant-ambient GEMINI_API_KEY=AIzaAmbient \
+  OLLAMA_HOST=0.0.0.0 -- --yes </dev/null >/dev/null || true
+assert_contains "TPV5 control: the install wrote .env" "$(cat "$T/server/.env" 2>/dev/null)" "OPENAI_API_KEY=sk-testkey12345"
+for key in ANTHROPIC_API_KEY GEMINI_API_KEY OLLAMA_HOST COMPOSE_PROFILES; do
+  assert_not_contains "TPV5: no $key" "$(cat "$T/server/.env")" "$key"
+done
+
+echo ""
+echo "=== TPV6: an Ollama install leaves OpenAI alone ==="
+# A key already in .env stays there, and an exported one is not sent to OpenAI:
+# the wizard calls this choice offline.
+T="$TMPROOT/tpv6"; _tpv_setup "$T"
+printf 'MEM0_USER_ID=testuser\nOPENAI_API_KEY=sk-kept\nUM_OPENAI_API_KEY=sk-kept-um\n' > "$T/server/.env"
+# shellcheck disable=SC2086
+_tpv_run "$T" $TPV_OLLAMA -- --yes </dev/null >/dev/null || true
+assert_eq "TPV6: the keys in .env survive the switch" "$(_tpv_env "$T" "OPENAI_API_KEY|UM_OPENAI_API_KEY")" \
+  "OPENAI_API_KEY=sk-kept UM_OPENAI_API_KEY=sk-kept-um "
+# shellcheck disable=SC2086
+_tpv_run "$T" $TPV_OLLAMA OPENAI_API_KEY=sk-ambient -- --yes </dev/null >/dev/null || true
+assert_not_contains "TPV6: OpenAI is not contacted" "$(cat "$T/curl.log")" "openai.com"
+T="$TMPROOT/tpv6b"; _tpv_setup "$T"
+_tpv_run "$T" OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null >/dev/null || true
+assert_contains "TPV6 control: an OpenAI install does validate its key" "$(cat "$T/curl.log")" "openai.com"
+# The strict non-interactive mode needs an OpenAI key only for OpenAI.
+T="$TMPROOT/tpv6c"; _tpv_setup "$T"
+TPV_RC=0
+# shellcheck disable=SC2086
+_tpv_run "$T" $TPV_OLLAMA UM_NONINTERACTIVE=1 </dev/null >/dev/null || TPV_RC=$?
+assert_exit_zero "TPV6: UM_NONINTERACTIVE=1 with Ollama needs no OpenAI key" "$TPV_RC"
+
+echo ""
+echo "=== TPV7: switching providers ==="
+# Profiles the operator added are kept, and the relay is added once.
+T="$TMPROOT/tpv7"; _tpv_setup "$T"
+printf 'MEM0_USER_ID=testuser\nCOMPOSE_PROFILES=mine\nUM_EMBEDDING_MODEL=text-embedding-3-small\nUM_FACTS_PROVIDER=ollama\nUM_FACTS_MODEL=qwen3\n' > "$T/server/.env"
+for run in first second; do
+  # shellcheck disable=SC2086
+  _tpv_run "$T" $TPV_OLLAMA OLLAMA_HOST=http://localhost:11434 -- --yes </dev/null > "$T/$run.out" || true
+  assert_eq "TPV7 ($run run): the relay joins the operator's profile" "$(_tpv_env "$T" COMPOSE_PROFILES)" "COMPOSE_PROFILES=mine,ollama-relay "
+done
+# A model pinned for the old provider does not exist at the new one.
+assert_eq "TPV7: the old provider's model pin is dropped, the unchanged surface's is kept" \
+  "$(_tpv_env "$T" "UM_EMBEDDING_MODEL|UM_FACTS_MODEL")" " UM_FACTS_MODEL=qwen3 "
+assert_contains "TPV7: says which pin it dropped" "$(cat "$T/first.out")" "UM_EMBEDDING_MODEL=text-embedding-3-small"
+# Back to OpenAI: the choice wins over .env.
+TPV_OPENAI="UM_EMBEDDING_PROVIDER=openai UM_SUMMARIZER_PROVIDER=openai UM_FACTS_PROVIDER=openai"
+# shellcheck disable=SC2086
+_tpv_run "$T" $TPV_OPENAI OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null >/dev/null || true
+assert_eq "TPV7: back to OpenAI" "$(_tpv_env "$T" "UM_EMBEDDING_PROVIDER|UM_SUMMARIZER_PROVIDER|UM_FACTS_PROVIDER")" "$TPV_OPENAI "
+# An address edited into .env by hand is kept as it is, whatever it names.
+T="$TMPROOT/tpv7b"; _tpv_setup "$T"
+printf 'MEM0_USER_ID=testuser\nUM_FACTS_PROVIDER=ollama\nOLLAMA_HOST=http://172.17.0.1:11434\n' > "$T/server/.env"
+_tpv_run "$T" OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null >/dev/null || true
+assert_eq "TPV7: a hand-set address is kept, with no relay" "$(_tpv_env "$T" "OLLAMA_HOST|COMPOSE_PROFILES")" "OLLAMA_HOST=http://172.17.0.1:11434  "
+
+# The documented manual setup copies .env.example, whose defaults are for OpenAI
+# and whose OLLAMA_HOST used to be http://localhost:11434: never a choice, and
+# never right inside the container.
+T="$TMPROOT/tpv7c"; _tpv_setup "$T"
+sed 's|^OLLAMA_HOST=.*|OLLAMA_HOST=http://localhost:11434|' "$SCRIPT_DIR/.env.example" > "$T/server/.env"
+assert_contains "TPV7 control: the example pins an OpenAI model" "$(_tpv_env "$T" UM_FACTS_MODEL)" "gpt-"
+# shellcheck disable=SC2086
+_tpv_run "$T" $TPV_OLLAMA -- --yes </dev/null >/dev/null || true
+assert_eq "TPV7: choosing Ollama over a copied .env.example" "$(_tpv_env "$T" "$TPV_KEYS|UM_EMBEDDING_MODEL|UM_FACTS_MODEL")" \
+  "$TPV_OLLAMA OLLAMA_HOST=http://host.docker.internal:11434 COMPOSE_PROFILES=ollama-relay   "
+
+echo ""
+echo "=== TPV8: a provider setting with whitespace is refused ==="
+T="$TMPROOT/tpv8"; _tpv_setup "$T"
+TPV_RC=0
+# shellcheck disable=SC2086
+TPV_OUT=$(_tpv_run "$T" $TPV_OLLAMA OLLAMA_HOST="http://gpu box:11434" -- --yes </dev/null) || TPV_RC=$?
+assert_exit_nonzero "TPV8: exits non-zero" "$TPV_RC"
+assert_contains "TPV8: names the setting" "$TPV_OUT" "OLLAMA_HOST contains whitespace"
+assert_file_absent "TPV8: writes no .env" "$T/server/.env"
+
+echo ""
+echo "=== TPV9: --verify wants the keys of the chosen providers only ==="
+for case in "ollama|ollama||✅" "openai|anthropic|OPENAI_API_KEY=sk-x|ANTHROPIC_API_KEY missing" \
+            "openai|openai||OPENAI_API_KEY missing" "google|anthropic|GEMINI_API_KEY=AIzaX,UM_ANTHROPIC_API_KEY=sk-ant-x|✅"; do
+  IFS='|' read -r embed facts keys want <<< "$case"
+  T="$TMPROOT/tpv9"; rm -rf "$T"; _tpv_setup "$T"
+  printf 'MEM0_USER_ID=testuser\nUM_VAULT_DIR=%s\nUM_EMBEDDING_PROVIDER=%s\nUM_SUMMARIZER_PROVIDER=%s\nUM_FACTS_PROVIDER=%s\n%s\n' \
+    "$T/vault" "$embed" "$embed" "$facts" "$(echo "$keys" | tr ',' '\n')" > "$T/server/.env"
+  TPV_LINE=$(_tpv_run "$T" -- --verify </dev/null | grep "env-vars" || true)
+  assert_contains "TPV9: $embed + $facts, keys '${keys:-none}'" "$TPV_LINE" "$want"
+done
 
 # ─── TPTY: a hidden prompt hides what is typed, on a real terminal ───────────
 # read -s only does anything on a terminal, and every other case here feeds

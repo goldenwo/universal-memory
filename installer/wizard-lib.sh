@@ -250,7 +250,10 @@ wizard_menu_providers() {
       UM_SUMMARIZER_PROVIDER=ollama
       UM_FACTS_PROVIDER=ollama
       export UM_EMBEDDING_PROVIDER UM_SUMMARIZER_PROVIDER UM_FACTS_PROVIDER
-      wizard_prompt OLLAMA_HOST "Ollama host" "http://localhost:11434"
+      # Offer the address the last run saved. The container calls this machine
+      # host.docker.internal; the probe below runs here, where it is localhost.
+      local saved="${WIZARD_SAVED_OLLAMA_HOST:-http://localhost:11434}"
+      wizard_prompt OLLAMA_HOST "Ollama host" "${saved/host.docker.internal/localhost}"
       if ! wizard_probe_ollama "$OLLAMA_HOST"; then
         echo "Ollama not reachable at $OLLAMA_HOST — install/start Ollama (https://ollama.com) and re-run." >&2
         return 1

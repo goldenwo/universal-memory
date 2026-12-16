@@ -376,6 +376,63 @@ test_wizard_menu_path2_anthropic_hidden_under_embeddings
 test_wizard_menu_path3_local_ollama
 test_wizard_menu_path4_skip_writes_placeholder_env
 
+# ─── F5: what the provider menu chose reaches server/.env ─────────────────────
+# The whole path: this wizard, then the real server/install.sh, in a copy of the
+# checkout with fake docker, curl and git. F4 above only shows the exports.
+# _f5_setup <dir>: that copy, plus the fakes. curl answers only an Ollama on
+# this machine (localhost) or at gpu-box, so a probe of any other address fails.
+_f5_setup() {
+  mkdir -p "$1/bin" "$1/home" "$1/repo/server" "$1/repo/installer" "$1/repo/.git"
+  touch "$1/home/.bashrc"
+  cp "$SCRIPT_DIR/../server/install.sh" "$SCRIPT_DIR/../server/.env.example" "$SCRIPT_DIR/../server/docker-compose.yml" "$1/repo/server/"
+  cp -R "$SCRIPT_DIR/lib" "$1/repo/installer/"
+  printf '#!/bin/bash\nexit 0\n' | tee "$1/bin/docker" "$1/bin/git" "$1/bin/python3" > "$1/bin/openssl"
+  printf '#!/bin/bash\necho Linux\n' > "$1/bin/uname"
+  cat > "$1/bin/curl" <<'BIN'
+#!/bin/bash
+case "$*" in
+  *http://localhost:11434/api/tags*|*http://gpu-box:11434/api/tags*) exit 0 ;;
+  */api/tags*) exit 7 ;;
+  */health*) echo '{"status":"ok"}' ;;
+esac
+BIN
+  chmod +x "$1/bin/"*
+}
+# _f5_run <dir>: the wizard on the caller's stdin, with nothing exported.
+_f5_run() {
+  env -i PATH="$1/bin:/usr/bin:/bin" HOME="$1/home" SHELL=/bin/bash LOCALAPPDATA=/nonexistent/um-test-localappdata \
+    UM_AUTH_TOKEN=tok-test UM_INSTALL_DIR="$1/repo" _UM_REPO_ROOT="$1/repo" bash "$INSTALL" --interactive 2>&1
+}
+_f5_env() { grep -E '^(UM_(EMBEDDING|SUMMARIZER|FACTS)_PROVIDER|OLLAMA_HOST|COMPOSE_PROFILES|[A-Z_]*API_KEY)=.' "$1/repo/server/.env" 2>/dev/null | sort | tr '\n' ' '; }
+
+# Input: 4 (just the server), blank (vault), 3 (Ollama), blank (its address), Y
+# (proceed), then server/install.sh: blank (namespace), blank (port), Y (shell profile).
+F5=$(mktemp_in "$TMPROOT"); _f5_setup "$F5"
+F5_WANT="COMPOSE_PROFILES=ollama-relay OLLAMA_HOST=http://host.docker.internal:11434 UM_EMBEDDING_PROVIDER=ollama UM_FACTS_PROVIDER=ollama UM_SUMMARIZER_PROVIDER=ollama "
+OUT=$(printf '4\n\n3\n\nY\n\n\nY\n' | _f5_run "$F5") && F5_RC=0 || F5_RC=$?
+assert_eq "$F5_RC" "0" "F5.T1: choice 3 installs with no answer beyond the wizard's"
+assert_eq "$(_f5_env "$F5")" "$F5_WANT" "F5.T1: choice 3 is in server/.env"
+assert_nocontains "$OUT" "OpenAI API key" "F5.T1: no OpenAI key asked for"
+# A second run has to offer the address as this machine sees it: the probe runs
+# here, and the fake curl refuses host.docker.internal, the container's name for
+# it. One more answer: B (back up server/.env).
+printf '4\n\n3\n\nY\n\n\nB\n' | _f5_run "$F5" >/dev/null && F5_RC=0 || F5_RC=$?
+assert_eq "$F5_RC" "0" "F5.T2: Enter on a re-run probes this machine's address"
+assert_eq "$(_f5_env "$F5")" "$F5_WANT" "F5.T2: server/.env is unchanged"
+# An Ollama elsewhere stays the default on a re-run.
+F5B=$(mktemp_in "$TMPROOT"); _f5_setup "$F5B"
+printf '4\n\n3\nhttp://gpu-box:11434\nY\n\n\nY\n' | _f5_run "$F5B" >/dev/null || true
+F5_WANT="OLLAMA_HOST=http://gpu-box:11434 UM_EMBEDDING_PROVIDER=ollama UM_FACTS_PROVIDER=ollama UM_SUMMARIZER_PROVIDER=ollama "
+assert_eq "$(_f5_env "$F5B")" "$F5_WANT" "F5.T3: another machine's Ollama is written as typed"
+printf '4\n\n3\n\nY\n\n\nB\n' | _f5_run "$F5B" >/dev/null || true
+assert_eq "$(_f5_env "$F5B")" "$F5_WANT" "F5.T3: Enter on a re-run keeps it"
+# Choice 2: embeddings google (2), summaries anthropic (2), facts anthropic (2), then the two keys.
+F5C=$(mktemp_in "$TMPROOT"); _f5_setup "$F5C"
+printf '4\n\n2\n2\n2\n2\nsk-ant-wiz\nAIzaWiz\nY\n\n\nY\n' | _f5_run "$F5C" >/dev/null || true
+assert_eq "$(_f5_env "$F5C")" \
+  "ANTHROPIC_API_KEY=sk-ant-wiz GOOGLE_API_KEY=AIzaWiz UM_EMBEDDING_PROVIDER=google UM_FACTS_PROVIDER=anthropic UM_SUMMARIZER_PROVIDER=anthropic " \
+  "F5.T4: choice 2's providers and typed keys are in server/.env"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

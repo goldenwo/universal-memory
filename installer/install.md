@@ -36,6 +36,8 @@ No flags + non-TTY stdin = `--all` (v0.4 back-compat).
 | `UM_INSTALL_DIR` | the checkout the script runs from (never cloned or pulled); `~/universal-memory` for `curl \| bash` | Where to clone/update the repo. A checkout counts only when it is a git checkout, the script is its own `installer/install.sh`, and you own the checkout, its `server/` and `server/install.sh`; otherwise (a zip or tarball copy, say) the installer uses `~/universal-memory`, with a note when the rejected directory looked like a checkout. |
 | `UM_MCP_WRITE_ENABLED` | `true` on a fresh server install; unset on a re-run | Capture on/off. Exporting it (or `UM_MOUNT_MODE`) alone sets the other to match (`true`/`rw`, `false`/`ro`). A re-run exports nothing, so `server/.env` keeps its values. |
 | `UM_MOUNT_MODE` | `rw` on a fresh server install; unset on a re-run | Vault mount mode, paired with `UM_MCP_WRITE_ENABLED` as above. |
+| `UM_EMBEDDING_PROVIDER`, `UM_SUMMARIZER_PROVIDER`, `UM_FACTS_PROVIDER` | `openai`; on a re-run, what `server/.env` has | Model provider per surface: `openai`, `anthropic` (not for embeddings), `google` or `ollama`. Written to `server/.env` with the keys the chosen ones need. |
+| `OLLAMA_HOST` | `http://localhost:11434`; on a re-run, what `server/.env` has | Where Ollama is, as seen from this machine. Used only when a provider is `ollama`. `server/.env` gets the address the container uses (`host.docker.internal` for this machine), and on a native Linux engine `COMPOSE_PROFILES=ollama-relay`, so Ollama can stay on `127.0.0.1`. |
 | `UM_REPO_URL` | GitHub main | Repo URL to clone from |
 | `UM_DRY_RUN` | `0` | Set to `1` to print-only mode |
 
