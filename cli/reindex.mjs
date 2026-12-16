@@ -313,7 +313,17 @@ export async function resolveTargetDim({ env, memory }) {
   const dim = await expectedEmbeddingDim({
     provider,
     model,
-    measure: async () => (await memory.embedder.embed('_um_dim_probe'))?.length,
+    measure: async () => {
+      try {
+        return (await memory.embedder.embed('_um_dim_probe'))?.length;
+      } catch (err) {
+        throw new Error(
+          `could not measure the vector size of ${provider}/${model}: ${err.message}. ` +
+          'Check that the provider is running and that UM_EMBEDDING_MODEL names an embedding model',
+          { cause: err },
+        );
+      }
+    },
   });
   if (dim === undefined) {
     throw new Error(

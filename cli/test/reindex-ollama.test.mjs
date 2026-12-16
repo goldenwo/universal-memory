@@ -68,19 +68,21 @@ test('runReindex --resume on a checkpoint without a vector size refuses before i
   assert.equal(qdrant.collections.has('memories_0badc0de'), false);
 });
 
-test('createMemoryInstance without a size keeps the one the provider states, with no probe call', async (t) => {
-  const qdrant = fakeQdrant();
-  // google, because its client goes through fetch, so a probe call would show up here.
-  const network = useFakeNetwork(t, {
-    ollama: fakeOllama({ models }), qdrant,
-    env: { UM_EMBEDDING_PROVIDER: 'google', UM_GOOGLE_API_KEY: 'AIza-test-1234567890abcdef' },
+// google, because its client goes through fetch, so a probe call would show up here.
+for (const [given, dim, size] of [['without a size keeps the one the provider states', undefined, 3072], ['with a size uses that one', 384, 384]]) {
+  test(`createMemoryInstance ${given}, with no probe call`, async (t) => {
+    const qdrant = fakeQdrant();
+    const network = useFakeNetwork(t, {
+      ollama: fakeOllama({ models }), qdrant,
+      env: { UM_EMBEDDING_PROVIDER: 'google', UM_GOOGLE_API_KEY: 'AIza-test-1234567890abcdef' },
+    });
+    try {
+      const memory = await createMemoryInstance({ env: process.env, collection: 'memories', dim });
+      await memory.getAll({ filters: { user_id: '__warmup__' }, topK: 1 });
+    } finally {
+      network.restore();
+    }
+    assert.equal(qdrant.collections.get('memories').size, size);
+    assert.deepEqual(embeds(network.requests), []);
   });
-  try {
-    const memory = await createMemoryInstance({ env: process.env, collection: 'memories' });
-    await memory.getAll({ filters: { user_id: '__warmup__' }, topK: 1 });
-  } finally {
-    network.restore();
-  }
-  assert.equal(qdrant.collections.get('memories').size, 3072);
-  assert.deepEqual(embeds(network.requests), []);
-});
+}
