@@ -60,7 +60,7 @@ test('runReindex --resume on a checkpoint without a vector size refuses before i
   }));
   const network = useFakeNetwork(t, { ollama: fakeOllama({ models }), qdrant, env: { UM_EMBEDDING_MODEL: 'all-minilm' } });
   try {
-    await assert.rejects(runReindex({ ...w.opts, resume: true, env: process.env }), /no vector size.*without --resume/i);
+    await assert.rejects(runReindex({ ...w.opts, resume: true, env: process.env }), /no usable vector size.*without --resume/i);
   } finally {
     network.restore();
   }
