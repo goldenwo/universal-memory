@@ -60,11 +60,17 @@ export async function writeStamp({ memory, collection, stamp, _qdrantClient, _em
   if (!memory?.config?.vectorStore?.config?.collectionName) {
     throw new Error('writeStamp: memory.config.vectorStore.config required');
   }
+  // Only a stamp's own fields are stored. The reindex CLI once passed the wrong object here and
+  // the whole mem0 config, provider API keys included, went into the Qdrant payload.
+  const { provider, model, dim, schema_version } = stamp ?? {};
+  if (typeof provider !== 'string' || typeof model !== 'string' || !Number.isInteger(dim)) {
+    throw new Error('writeStamp: stamp must be { provider, model, dim }');
+  }
   await umAdd({
     memory,
     text: STAMP_TEXT,
     userId: SYSTEM_USER_ID,
-    metadata: { id: STAMP_ID, collection, stamp },
+    metadata: { id: STAMP_ID, collection, stamp: { provider, model, dim, schema_version } },
     infer: false,
     _qdrantClient,
     _embedProviderOverride,
