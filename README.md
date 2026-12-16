@@ -395,7 +395,11 @@ Published images: `ghcr.io/goldenwo/universal-memory-server` — semver tags (`X
 
 ## Outbound calls & privacy
 
-The server makes outbound calls only to the OpenAI API (embeddings + fact extraction). No telemetry, no analytics, no other phone-home.
+The server sends your text only to the model provider you configure. That is OpenAI by default, for embeddings, fact extraction and summaries. If you set another one (Anthropic, Google or Ollama) for any of these, that work goes there instead.
+
+With the OAuth connectors turned on, the server makes two more kinds of call, neither of which carries memories: it reads the connecting app's public client details from that app's site (for example `chatgpt.com`), and it asks GitHub who you are if you set up GitHub sign-in.
+
+No telemetry, no analytics, no other phone-home. mem0 and Qdrant, which run inside the stack, report usage to their makers by default; universal-memory turns both off. Releases up to 1.32.0 left them on: mem0's reports held an install id, memory ids and counts, not memory text. Upgrading turns both off. To stop mem0's without upgrading, set `MEM0_TELEMETRY=false` in `server/.env` and run `docker compose up -d` from `server/`.
 
 ---
 

@@ -108,7 +108,7 @@ async function main() {
 
   const { armsUm } = parseArms(process.argv);
 
-  const { Memory } = await import('mem0ai/oss');
+  const { Memory } = await import('../lib/mem0.mjs');
   const { QdrantClient } = await import('@qdrant/js-client-rest');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');

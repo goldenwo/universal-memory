@@ -96,3 +96,9 @@ test('compose contract: mem0 history + capture counters persist by default', () 
   const volumes = (memoryServer.volumes ?? []).map((v) => (typeof v === 'object' ? `${v.source}:${v.target}` : String(v)));
   assert.ok(volumes.some((v) => /:\/var\/lib\/mem0(:rw)?$/.test(v)), `no volume mounted at /var/lib/mem0 (volumes: ${volumes.join(', ')})`);
 });
+
+test('compose contract: the bundled qdrant sends no usage statistics', () => {
+  // Qdrant reports usage to its makers unless told otherwise, and the README promises no
+  // telemetry.
+  assert.equal(compose?.services?.qdrant?.environment?.QDRANT__TELEMETRY_DISABLED, 'true');
+});

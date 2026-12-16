@@ -2425,7 +2425,7 @@ async function runOnceDecayPinned({ recallRows = [], stalenessRows = [], noAnswe
   process.env.UM_LANE_CLASSIFIER_ENABLED = 'true';
 
   // --- lazy imports (none touch an SDK at module top) ---
-  const { Memory } = await import('mem0ai/oss');
+  const { Memory } = await import('../lib/mem0.mjs');
   const { QdrantClient } = await import('@qdrant/js-client-rest');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
@@ -2612,7 +2612,7 @@ async function runCorpusSweepDecayPinned({ recallRows = [], sweepSizes, seed = 0
   process.env.UM_AUTOSUPERSEDE_ENABLED = 'false';   // OFF for the sweep: synthetic distractors self-contradict in the dedup band, and targets seed FIRST (oldest) → autosupersede would DEMOTE real targets, confounding recall. The sweep grows the corpus via dedup only (spec pins dedup, not supersession). Confirmed by the 2026-06-25 dry run.
   process.env.UM_LANE_CLASSIFIER_ENABLED = 'true';
 
-  const { Memory } = await import('mem0ai/oss');
+  const { Memory } = await import('../lib/mem0.mjs');
   const { QdrantClient } = await import('@qdrant/js-client-rest');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
@@ -2876,7 +2876,7 @@ async function cliMain() {
     process.env.UM_AUTOSUPERSEDE_ENABLED = 'false';
     process.env.UM_LANE_CLASSIFIER_ENABLED = 'true';
 
-    const { Memory } = await import('mem0ai/oss');
+    const { Memory } = await import('../lib/mem0.mjs');
     const { QdrantClient } = await import('@qdrant/js-client-rest');
     const { umAdd } = await import('../lib/add.mjs');
     const { doSearch } = await import('../mem0-mcp-http.mjs');
@@ -2978,7 +2978,7 @@ async function cliMain() {
     process.env.UM_AUTOSUPERSEDE_ENABLED = 'false';
     process.env.UM_LANE_CLASSIFIER_ENABLED = 'true';
 
-    const { Memory } = await import('mem0ai/oss');
+    const { Memory } = await import('../lib/mem0.mjs');
     const { QdrantClient } = await import('@qdrant/js-client-rest');
     const { umAdd } = await import('../lib/add.mjs');
     const { doSearch } = await import('../mem0-mcp-http.mjs');

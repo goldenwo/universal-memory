@@ -40,7 +40,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { Memory } from 'mem0ai/oss';
+import { Memory } from './lib/mem0.mjs';
 import { parseFrontmatter, serializeFrontmatter } from './lib/frontmatter.mjs';
 import { indexRecord } from './lib/index-record.mjs';
 import { assertScanNotSaturated, searchConfig, umGetAll, wrapMem0Read } from './lib/mem0-read.mjs';
