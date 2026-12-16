@@ -38,8 +38,9 @@
  *   captures the `collection` arg.
  * @param {string} params.targetCollection - The new sha8-derived collection name.
  * @param {object} params.newStampShape - `{ provider, model, dim }` for the new
- *   embedding model. Sourced from env+pricing in the production CLI; tests
- *   pass a literal.
+ *   embedding model. Sourced from env + `resolveTargetDim` in the production
+ *   CLI; tests pass a literal. Refused without a `dim`: the server would not
+ *   start on that stamp.
  * @param {object} [params.state] - Mutable checkpoint state (optional).
  * @param {{ write: (s: object) => Promise<void> }} [params.checkpoint] - Optional
  *   checkpoint client. When both `state` and `checkpoint` are present, the
@@ -54,6 +55,11 @@ export async function runPhase4Stamp({
   state,
   checkpoint,
 }) {
+  if (newStampShape?.dim == null) {
+    throw new Error(
+      'refusing to write an embedding stamp with no vector size; this checkpoint predates size measurement, start over without --resume',
+    );
+  }
   // Write the stamp into the NEW collection. Per spec §6.3 ordering, this
   // MUST complete before phase 5's alias swap so the new collection is
   // self-describing the moment readers can reach it.

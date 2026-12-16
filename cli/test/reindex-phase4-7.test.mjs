@@ -27,6 +27,14 @@ test('runPhase4Stamp writes new stamp into target collection (not into alias)', 
   assert.equal(writtenTo, 'memories_a1b2c3d4');
 });
 
+test('runPhase4Stamp refuses a shape without a vector size (a checkpoint from before sizes were measured)', async () => {
+  const stamp = { write: async () => assert.fail('a stamp without a size must not be written') };
+  await assert.rejects(
+    () => runPhase4Stamp({ memory: {}, stamp, targetCollection: 'memories_a1b2c3d4', newStampShape: { provider: 'ollama', model: 'all-minilm' } }),
+    /no vector size.*without --resume/i,
+  );
+});
+
 test('runPhase5Swap refuses if target collection has no stamp (resume defensive read)', async () => {
   const stamp = { read: async () => null };
   const qdrant = { updateAlias: async () => { throw new Error('should not reach swap'); } };

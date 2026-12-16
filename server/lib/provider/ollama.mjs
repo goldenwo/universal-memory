@@ -53,13 +53,11 @@ export function embedderConfig(env) {
     config: {
       baseURL: env.OLLAMA_HOST || 'http://localhost:11434',
       model: env.UM_EMBEDDING_MODEL || defaults.embeddingModel,
-      // Pre-set the dimension so mem0 doesn't auto-detect at boot by
-      // calling the ollama HTTP endpoint — same rationale as openai.mjs.
-      // Note: this does NOT prevent mem0's "ensure model exists" check
-      // for ollama specifically — that requires a real ollama daemon at
-      // baseURL, so smoke.sh skips ollama boot tests when the daemon is
-      // unreachable.
-      embeddingDims: defaults.embeddingDim,
+      // No embeddingDims: the operator picks the model, so mem0 embeds one probe
+      // at boot (pulling the model first if it has to) and creates the collection
+      // at the size it got. Stating the default model's 768 here gave every other
+      // model a collection it could not write to. The mock has no model to measure.
+      ...(env.UM_TEST_MOCK_SDK === '1' ? { embeddingDims: defaults.embeddingDim } : {}),
     },
   };
 }
