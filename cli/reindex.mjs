@@ -838,11 +838,9 @@ export { runPhase4Stamp, runPhase5Swap, runPhase6Verify, runPhase7Report };
  * @param {object} params
  * @param {object} params.env         - Process env (UM_EMBEDDING_PROVIDER, etc.).
  * @param {string} params.collection  - Qdrant collection name.
- * @param {number} [params.dim]       - Vector size to create the collection at. Omitted → the
- *   embedder config's size, or mem0's own measurement when that states none.
  * @returns {Promise<object>}         - Live mem0ai Memory instance.
  */
-export async function createMemoryInstance({ env, collection, dim }) {
+export async function createMemoryInstance({ env, collection }) {
   const { Memory } = await import('../server/lib/mem0.mjs');
   const { getEmbedderConfig } = await import('../server/lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../server/lib/facts.mjs');
@@ -857,9 +855,6 @@ export async function createMemoryInstance({ env, collection, dim }) {
         // As the server reads it: a malformed QDRANT_PORT throws rather than meaning 6333.
         port: requireCheckedKnob('QDRANT_PORT', env),
         collectionName: collection,
-        // Only when given: an own `dimension: undefined` would make mem0 drop the size the
-        // embedder config states and measure it with a call the provider may bill.
-        ...(dim !== undefined && { dimension: dim }),
       },
     },
     llm: getFactsLlmConfig(env),
@@ -1083,15 +1078,20 @@ export async function runReindex(opts) {
   }
 
   // newMemory targets the new collection (state.target_collection).
-  const newMemory = await createMemoryInstance({
-    env,
-    collection: state.target_collection,
-    dim: state.to.dim,
-  });
+  const newMemory = await createMemoryInstance({ env, collection: state.target_collection });
   // Wait until mem0 has created the collection: phase 3 writes through its own client and can
   // get there first. As in the server's warmup, this public call is also what surfaces an init
   // error the constructor swallowed.
   await newMemory.getAll({ filters: { user_id: '__warmup__' }, topK: 1 });
+  // The server opens the collection with this same config, so this is the size it will insist on.
+  const size = newMemory.config.vectorStore.config.dimension;
+  if (size !== state.to.dim) {
+    throw new Error(
+      `the new collection holds vectors of size ${size}, but the size recorded for ` +
+      `${state.to.provider}/${state.to.model} is ${state.to.dim}: the server would not start on it. ` +
+      'If the embedding model was changed since this reindex began, start over without --resume',
+    );
+  }
   const newStamp = createStampClient({ memory: newMemory });
   const vault = await createVaultAdapter({ vaultDir, oldMemory, userId });
 

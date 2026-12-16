@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createMemoryInstance, runReindex } from '../reindex.mjs';
+import { PRICING } from '../../server/lib/pricing.mjs';
 import { tempDir } from '../../server/test/helpers/tmpdir.mjs';
 import { fakeOllama, fakeQdrant, useFakeNetwork } from '../../server/test/helpers/fake-ollama-qdrant.mjs';
 
@@ -68,21 +69,58 @@ test('runReindex --resume on a checkpoint without a vector size refuses before i
   assert.equal(qdrant.collections.has('memories_0badc0de'), false);
 });
 
-// google, because its client goes through fetch, so a probe call would show up here.
-for (const [given, dim, size] of [['without a size keeps the one the provider states', undefined, 3072], ['with a size uses that one', 384, 384]]) {
-  test(`createMemoryInstance ${given}, with no probe call`, async (t) => {
-    const qdrant = fakeQdrant();
-    const network = useFakeNetwork(t, {
-      ollama: fakeOllama({ models }), qdrant,
-      env: { UM_EMBEDDING_PROVIDER: 'google', UM_GOOGLE_API_KEY: 'AIza-test-1234567890abcdef' },
-    });
-    try {
-      const memory = await createMemoryInstance({ env: process.env, collection: 'memories', dim });
-      await memory.getAll({ filters: { user_id: '__warmup__' }, topK: 1 });
-    } finally {
-      network.restore();
-    }
-    assert.equal(qdrant.collections.get('memories').size, size);
-    assert.deepEqual(embeds(network.requests), []);
+test('runReindex refuses when the collection it would fill has another size than the one to be recorded', async (t) => {
+  // The server opens the collection at the size the provider states (google: 3072). Vectors of the
+  // listed size would fill a collection the server then refuses to start on.
+  PRICING.google.models['listed-at-768'] = { in: 0, out: 0, type: 'embed', dim: 768 };
+  t.after(() => { delete PRICING.google.models['listed-at-768']; });
+  const qdrant = fakeQdrant();
+  qdrant.collections.set('memories', { size: 3072, points: new Map() });
+  const w = workdir();
+  const network = useFakeNetwork(t, {
+    ollama: fakeOllama({ models }), qdrant,
+    env: { UM_EMBEDDING_PROVIDER: 'google', UM_EMBEDDING_MODEL: 'listed-at-768', UM_GOOGLE_API_KEY: 'AIza-test-1234567890abcdef' },
   });
-}
+  try {
+    await assert.rejects(runReindex({ ...w.opts, env: process.env }), /size 3072.*google\/listed-at-768.*768/);
+  } finally {
+    network.restore();
+  }
+  assert.deepEqual(embeds(network.requests), []);
+});
+
+test('runReindex --resume after the model was changed to one of another size refuses before it embeds the vault', async (t) => {
+  const qdrant = fakeQdrant();
+  qdrant.collections.set('memories', { size: 768, points: new Map() });
+  const w = workdir();
+  writeFileSync(w.checkpointPath, JSON.stringify({
+    schema_version: 1, phase_completed: 1, from: null, to: { provider: 'ollama', model: 'all-minilm', dim: 384 },
+    target_collection: 'memories_0badc0de', processed_ids: [],
+  }));
+  const network = useFakeNetwork(t, {
+    ollama: fakeOllama({ models: { ...models, 'nomic-embed-text': 768 } }), qdrant, env: { UM_EMBEDDING_MODEL: 'nomic-embed-text' },
+  });
+  try {
+    await assert.rejects(runReindex({ ...w.opts, resume: true, env: process.env }), /size 768.*ollama\/all-minilm.*384/);
+  } finally {
+    network.restore();
+  }
+  assert.equal(w.checkpoint().phase_completed, 1);
+});
+
+test('createMemoryInstance keeps the size the provider states, with no probe call', async (t) => {
+  const qdrant = fakeQdrant();
+  // google, because its client goes through fetch, so a probe call would show up here.
+  const network = useFakeNetwork(t, {
+    ollama: fakeOllama({ models }), qdrant,
+    env: { UM_EMBEDDING_PROVIDER: 'google', UM_GOOGLE_API_KEY: 'AIza-test-1234567890abcdef' },
+  });
+  try {
+    const memory = await createMemoryInstance({ env: process.env, collection: 'memories' });
+    await memory.getAll({ filters: { user_id: '__warmup__' }, topK: 1 });
+  } finally {
+    network.restore();
+  }
+  assert.equal(qdrant.collections.get('memories').size, 3072);
+  assert.deepEqual(embeds(network.requests), []);
+});
