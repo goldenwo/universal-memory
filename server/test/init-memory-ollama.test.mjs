@@ -12,6 +12,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initMemory } from '../mem0-mcp-http.mjs';
+import { _setLogStreamForTest } from '../lib/logger.mjs';
 import { fakeOllama, fakeQdrant, useFakeNetwork } from './helpers/fake-ollama-qdrant.mjs';
 
 /** Boots through initMemory() against the fakes; resolves to what the boot left behind. */
@@ -72,6 +73,47 @@ test('Ollama restart on a stamped collection: boots again and leaves the one sta
   const first = await boot(t, { model: 'all-minilm', ollama });
   const second = await boot(t, { model: 'all-minilm', ollama, qdrant: first.qdrant });
   assert.deepEqual(second.stamps, [{ provider: 'ollama', model: 'all-minilm', dim: 384 }]);
+});
+
+/** Boots a server that must refuse; resolves to its fatal log lines and how often it opened the collection. */
+async function refusedBoot(t, { qdrant, ...opts }) {
+  const lines = [];
+  _setLogStreamForTest({ write: (s) => { lines.push(s); } });
+  t.mock.method(console, 'error', () => {}); // mem0 prints the size error with its stack
+  let opens = 0;
+  const counted = {
+    ...qdrant,
+    handle: (method, pathname, body) => {
+      if (method === 'PUT' && pathname === '/collections/memories') opens += 1;
+      return qdrant.handle(method, pathname, body);
+    },
+  };
+  try {
+    await assert.rejects(() => boot(t, { ...opts, qdrant: counted }), /process\.exit\(1\)/);
+  } finally {
+    _setLogStreamForTest(null);
+  }
+  return { fatal: lines.map((l) => JSON.parse(l)).filter((l) => l.level === 'fatal'), opens };
+}
+
+test('switching to a model of another vector size: the boot stops at once and says to reindex', async (t) => {
+  const ollama = fakeOllama({ models: { 'nomic-embed-text': 768, 'all-minilm': 384, llama3: 4096 } });
+  const { qdrant } = await boot(t, { ollama });
+  const { fatal, opens } = await refusedBoot(t, { ollama, qdrant, model: 'all-minilm' });
+  assert.equal(fatal.length, 1);
+  assert.equal(fatal[0].code, 'EMBEDDING_STAMP_MISMATCH');
+  assert.match(fatal[0].msg, /nomic-embed-text dim=768.*all-minilm dim=384.*um-cli reindex --confirm/);
+  assert.ok(opens <= 2, `mem0 opens it once and retries once; waiting longer cannot change its size (${opens} tries)`);
+});
+
+test('a collection of another vector size that has no stamp: the boot says to reindex and stamps nothing', async (t) => {
+  const ollama = fakeOllama({ models: { 'nomic-embed-text': 768, 'all-minilm': 384, llama3: 4096 } });
+  const { qdrant } = await boot(t, { ollama });
+  qdrant.collections.get('memories').points.clear();
+  const { fatal } = await refusedBoot(t, { ollama, qdrant, model: 'all-minilm' });
+  assert.equal(fatal.length, 1);
+  assert.match(fatal[0].msg, /wrong vector size.*ollama\/all-minilm.*um-cli reindex --confirm/);
+  assert.equal(qdrant.collections.get('memories').points.size, 0);
 });
 
 test('Ollama down: no boot, no stamp, and the fatal line names the embedding model rather than Qdrant', async (t) => {
