@@ -22,7 +22,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Memory } from 'mem0ai/oss';
+import { Memory } from '../lib/mem0.mjs';
 import { EMBEDDING_BACKENDS, getEmbedderConfig } from '../lib/embed.mjs';
 import { FACTS_BACKENDS, getFactsLlmConfig } from '../lib/facts.mjs';
 

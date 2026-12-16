@@ -238,7 +238,7 @@ async function openQdrantIndex(points, rule, { env }) {
     }
     const count = (await client.count(collection, { exact: true })).count;
     process.env.MEM0_USER_ID = rule.corpus.pinned_user_id;
-    const { Memory } = await import('mem0ai/oss');
+    const { Memory } = await import('../lib/mem0.mjs');
     const { getEmbedderConfig } = await import('../lib/embed.mjs');
     const { getFactsLlmConfig } = await import('../lib/facts.mjs');
     const { wrapMem0Read } = await import('../lib/mem0-read.mjs');

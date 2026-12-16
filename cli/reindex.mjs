@@ -833,7 +833,7 @@ export { runPhase4Stamp, runPhase5Swap, runPhase6Verify, runPhase7Report };
  * @returns {Promise<object>}         - Live mem0ai Memory instance.
  */
 export async function createMemoryInstance({ env, collection, dim }) {
-  const { Memory } = await import('mem0ai/oss');
+  const { Memory } = await import('../server/lib/mem0.mjs');
   const { getEmbedderConfig } = await import('../server/lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../server/lib/facts.mjs');
   const { requireCheckedKnob } = await import('../server/lib/checked-knobs.mjs');
