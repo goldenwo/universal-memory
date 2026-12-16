@@ -285,6 +285,11 @@ const PORT = checkedKnob('MEM0_MCP_PORT');
 
 let memory;
 
+// What a boot that refuses the collection tells the operator to run.
+const REINDEX_HINT =
+  'Run `um-cli reindex --confirm` to migrate. From a checkout, with this server stopped: `npm ci` in server/, then ' +
+  '`node --env-file=server/.env cli/reindex.mjs --confirm --no-server-probe`.';
+
 /**
  * DE5 — startup guard wired around Memory init. The DI seam exists so the
  * three branches (null / match / mismatch) and verifyDim ordering can be
@@ -297,6 +302,7 @@ let memory;
  *   - match    → verifyDim() only (probe runs whenever a stamp is in place)
  *   - mismatch → fatal log per spec §6.2 + exit(1) (R3 mitigation: never
  *                serve under stamp/env disagreement; verifyDim NOT called)
+ * With `sizeError` every branch ends in a fatal log + exit(1).
  *
  * @param {Object} args
  * @param {Object} args.memory   already-constructed Memory instance (or stub)
@@ -308,8 +314,10 @@ let memory;
  * @param {Object} [args.embedder] embedder instance forwarded to verifyDim
  *                                 (defaults to memory.embedder; tests omit when
  *                                 stamp.verifyDim is stubbed)
+ * @param {Error} [args.sizeError] mem0's refusal to open the collection because it holds
+ *                                 vectors of another size
  */
-export async function initMemoryWithGuard({ memory, stamp, log, env, exit = process.exit, embedder } = {}) {
+export async function initMemoryWithGuard({ memory, stamp, log, env, exit = process.exit, embedder, sizeError } = {}) {
   // Derive expected shape from env+pricing. Pricing is the canonical source for
   // dim per (provider, model) — see spec §6.1 + DE4 plan note ("DE5 owns the
   // env→shape derivation") — except for a self-hosted model, which no table can
@@ -355,6 +363,18 @@ export async function initMemoryWithGuard({ memory, stamp, log, env, exit = proc
   const expected = { provider, model, dim: expectedDim };
 
   const actual = await stamp.read();
+  // A stamp that names another model is the fuller explanation, so that case is left to the
+  // mismatch branch below.
+  if (sizeError && (actual === null || stamp.compare(actual, expected) === 'match')) {
+    const advice = actual === null
+      ? REINDEX_HINT
+      : 'Its embedding stamp matches the configuration, so a reindex would change nothing.';
+    log.fatal(
+      { code: 'EMBEDDING_SIZE_MISMATCH', stamped: actual, configured: expected },
+      `[mem0-mcp] FATAL: ${sizeError.message}. Configured: ${provider}/${model}. ${advice}`,
+    );
+    return exit(1);
+  }
   if (actual === null) {
     // Mock-SDK boot path (smoke gate, spec §9.4): skip writeStamp + verifyDim.
     // Both call into the embedder (umAdd/writeStamp embeds the stamp text; verifyDim
@@ -394,7 +414,7 @@ export async function initMemoryWithGuard({ memory, stamp, log, env, exit = proc
       `Embedding stamp mismatch. ` +
       `Stamped: provider=${actual.provider} model=${actual.model} dim=${actual.dim}. ` +
       `Configured: provider=${expected.provider} model=${expected.model} dim=${expected.dim}. ` +
-      'Run `um-cli reindex --confirm` to migrate.';
+      REINDEX_HINT;
     log.fatal({ code: 'EMBEDDING_STAMP_MISMATCH', stamped: actual, configured: expected }, msg);
     return exit(1);
   }
@@ -456,6 +476,7 @@ export async function initMemory() {
 	// and compose's depends_on/service_healthy cannot be fully trusted across all Qdrant image
 	// tags (some image variants don't ship the binaries their healthchecks would need).
 	const MAX_ATTEMPTS = 30;
+	let sizeError;
 	for (let i = 1; i <= MAX_ATTEMPTS; i++) {
 		try {
 			// mem0ai 3.x shape: entity scoping lives in filters (snake_case
@@ -470,6 +491,12 @@ export async function initMemory() {
 			console.log(`[mem0-mcp] Memory initialized, Qdrant reachable (attempt ${i})`);
 			break;
 		} catch (err) {
+			// Qdrant is up and the collection was built by a model of another vector size.
+			// Waiting cannot change that; the stamp guard below says what will.
+			if (err.message.includes('wrong vector size')) {
+				sizeError = err;
+				break;
+			}
 			if (i === MAX_ATTEMPTS) {
 				// mem0 measures a self-hosted embedding model inside the same init, before it
 				// touches Qdrant, so a daemon that is down also ends here.
@@ -516,6 +543,7 @@ export async function initMemory() {
 		log: getLogger(),
 		env: process.env,
 		embedder: embedderAdapter,
+		sizeError,
 	});
 	// #231: route .search through the native read (umSearch) — mem0 3.x's
 	// search validator hard-requires snake entity filters that can never
