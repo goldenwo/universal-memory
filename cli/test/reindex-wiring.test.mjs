@@ -778,6 +778,23 @@ test('a run that fails partway through the rebuild continues with --resume, ever
   await assertMigrated(inst);
 });
 
+for (const written of [0, 2]) test(`a run that stopped with ${written} entries written and none recorded starts over with --resume`, async () => {
+  const inst = await install();
+  let puts = 0;
+  failOnce((method, url) => method === 'PUT' && /_[0-9a-f]{8}_\d{17}\/points/.test(url) && (puts += 1) > written);
+  assert.equal((await reindex(inst)).code, 1);
+  const state = JSON.parse(await readFile(inst.checkpoint, 'utf8'));
+  assert.equal((await points(state.target_collection)).length, written);
+  // A killed process has not recorded them: the checkpoint is written every 100 entries.
+  await writeFile(inst.checkpoint, JSON.stringify({ ...state, processed_ids: [] }));
+
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 0, out);
+  await assertMigrated(inst);
+  assert.equal((await points(state.target_collection)).length, written, 'left as it was');
+  assert.ok(out.includes(state.target_collection), 'and named');
+});
+
 // What versions up to 1.32.1 left behind: they got as far as phase 4, then stopped.
 async function leaveOldPartialRun(inst) {
   await reindex(inst, { flags: ['--dry-run'] });

@@ -1099,7 +1099,6 @@ export async function runReindex(opts) {
     return { exitCode: 0, message: 'dry-run complete (phase 1 only)' };
   }
 
-  const newMemory = memoryAt(server, state.target_collection);
   const vault = await createVaultAdapter({ vaultDir, oldMemory, userId });
 
   if (state.phase_completed < 3) {
@@ -1108,7 +1107,12 @@ export async function runReindex(opts) {
       await qdrant.requireUnchanged(alias, state.fingerprint);
     } else {
       // Phase 2 — snapshot. Walks vault + lists fact-only IDs from oldMemory. Repeated on a
-      // resume while nothing is recorded as rebuilt, into an empty collection each time.
+      // resume while nothing is recorded as rebuilt, in a new collection: the run that stopped
+      // may have written entries to its own and not got to recording them.
+      if (resume) {
+        state.started_at = new Date().toISOString();
+        state.target_collection = deriveTargetCollection({ alias, ...state.to, startedAt: state.started_at });
+      }
       await qdrant.createTarget({ alias, target: state.target_collection, size: state.to.dim });
       state.fingerprint = await qdrant.fingerprint(alias);
       await runPhase2Snapshot({
@@ -1122,6 +1126,8 @@ export async function runReindex(opts) {
       await qdrant.refuseInterrupted(alias);
     }
   }
+
+  const newMemory = memoryAt(server, state.target_collection);
 
   // Phase 3 — rebuild. SIGINT handler installed for graceful cancel.
   if (state.phase_completed < 3) {
