@@ -38,12 +38,16 @@ const DOCS = {
 };
 const FACTS = ['The build server lives in the hall cupboard.', 'Deploys happen on Tuesday mornings.'];
 const STAMP_ID = '_um_embedding_stamp';
+// What versions up to 1.32.1 stored as the stamp: their whole mem0 setup.
+const DAMAGED_STAMP = { memory: { config: { embedder: { config: { apiKey: KEY } } } } };
 const LATER = '11111111-1111-4111-8111-111111111111'; // the id of a point written during a test
 
 let ollama;
 let qdrant;
 const names = [];
+let closedPort; // where the server of these installs would be, if it ran
 before(async () => {
+  closedPort = await freePort();
   process.env.MEM0_HISTORY_DB_PATH = path.join(tempDir('um-reindex-counters-'), 'history.db');
   ollama = await startOllama(MODELS);
   qdrant = await startQdrant();
@@ -109,11 +113,18 @@ const envOf = (inst, model) => ({
   QDRANT_COLLECTION: inst.name,
   MEM0_USER_ID: USER,
   UM_VAULT_DIR: inst.vaultDir,
+  MEM0_MCP_PORT: String(closedPort),
 });
+
+function freePort() {
+  return new Promise((r) => {
+    const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); });
+  });
+}
 
 /** Runs the CLI from a folder that is not the repo; resolves to its exit code and output. */
 async function reindex(inst, { model = 'all-minilm', flags = [], env = {} } = {}) {
-  const child = spawn(process.execPath, [CLI, '--confirm', '--no-server-probe', '--checkpoint-path', inst.checkpoint, ...flags], {
+  const child = spawn(process.execPath, [CLI, '--confirm', '--checkpoint-path', inst.checkpoint, ...flags], {
     cwd: inst.vaultDir,
     env: { ...envOf(inst, model), ...env },
   });
@@ -205,9 +216,7 @@ test('second reindex, where the public name is already an alias: the alias moves
 
 /** Starts the real server on the install; resolves once it answers or has exited. */
 async function startServer(inst, model) {
-  const port = await new Promise((r) => {
-    const s = createServer().listen(0, '127.0.0.1', () => { const { port: p } = s.address(); s.close(() => r(p)); });
-  });
+  const port = await freePort();
   const child = spawn(process.execPath, ['mem0-mcp-http.mjs'], {
     cwd: path.join(REPO, 'server'),
     env: {
@@ -614,7 +623,7 @@ test('a provider that repeats the key in its answer does not get it printed', as
 test('a damaged stamp on the collection in use does not carry the key into the checkpoint', async () => {
   const inst = await install();
   const stamp = inst.before.find((p) => p.payload.id === STAMP_ID);
-  await putPoint(inst.name, { ...stamp, payload: { ...stamp.payload, stamp: { memory: { config: { embedder: { config: { apiKey: KEY } } } } } } });
+  await putPoint(inst.name, { ...stamp, payload: { ...stamp.payload, stamp: DAMAGED_STAMP } });
   const { code, out } = await reindex(inst, { flags: ['--dry-run'] });
   assert.equal(code, 0, out);
   assert.equal((out + await readFile(inst.checkpoint, 'utf8')).includes(KEY), false);
@@ -623,10 +632,83 @@ test('a damaged stamp on the collection in use does not carry the key into the c
 test('a run that does not look for a server says to keep it stopped, and what happens otherwise', async () => {
   const inst = await install();
   failOnce((method, url) => method === 'PUT' && /_before_reindex_\d+$/.test(url));
-  for (const flags of [[], ['--resume']]) {
+  for (const flags of [['--no-server-probe'], ['--resume', '--no-server-probe']]) {
     const { out } = await reindex(inst, { flags });
-    assert.match(out, /stop the server.*until this run has finished.*can be lost/i);
+    assert.match(out, /not looking for a running server.*stop the server.*until this run has finished.*can be lost/i);
   }
+});
+
+/** Something that answers at the port of the server, until the returned function is called. */
+async function serverAnswers() {
+  const server = http.createServer((req, res) => { res.statusCode = 401; res.end(); });
+  await new Promise((r) => { server.listen(closedPort, '127.0.0.1', r); });
+  return () => new Promise((r) => { server.closeAllConnections(); server.close(r); });
+}
+
+test('a running server stops the run before anything is made; without one it says where it looked', async () => {
+  const inst = await install();
+  const stop = await serverAnswers();
+  try {
+    const { code, out } = await reindex(inst);
+    assert.equal(code, 1);
+    assert.match(out, /server is responsive.*stop it before reindex/);
+    assert.deepEqual(await collectionsOf(inst.name), [inst.name]);
+  } finally {
+    await stop();
+  }
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  assert.match(out, new RegExp(`127\\.0\\.0\\.1:${closedPort} only.*stop the server.*wherever it runs.*can be lost`, 'i'));
+});
+
+test('--no-server-probe goes ahead beside whatever answers at that port', async () => {
+  const inst = await install();
+  const stop = await serverAnswers();
+  try {
+    const { code, out } = await reindex(inst, { flags: ['--no-server-probe'] });
+    assert.equal(code, 0, out);
+  } finally {
+    await stop();
+  }
+});
+
+test('a server that was started before --resume stops it, with the original in place', async () => {
+  const inst = await install();
+  failOnce((method, url, body) => method === 'PUT' && url.endsWith('/points') && body.includes(FACTS[1]));
+  assert.equal((await reindex(inst)).code, 1);
+  const { target_collection: target } = JSON.parse(await readFile(inst.checkpoint, 'utf8'));
+  const found = await collectionsOf(inst.name);
+  const rebuilt = await points(target);
+  const stop = await serverAnswers();
+  try {
+    const { code, out } = await reindex(inst, { flags: ['--resume'] });
+    assert.equal(code, 1);
+    assert.match(out, /server is responsive/);
+    assert.deepEqual(await collectionsOf(inst.name), found, 'nothing was made or deleted');
+    assertSamePoints(await points(target), rebuilt, 'nor paid for');
+  } finally {
+    await stop();
+  }
+  assert.equal((await reindex(inst, { flags: ['--resume'] })).code, 0);
+});
+
+test('a server that is started while the entries are rebuilt stops the run before the original is touched', async () => {
+  const inst = await install();
+  let stop;
+  actOnce((method, url, body) => method === 'PUT' && url.includes('/points') && body.includes(FACTS[1]), async () => { stop = await serverAnswers(); });
+  try {
+    const { code, out } = await reindex(inst);
+    assert.ok(stop, 'it was started');
+    assert.equal(code, 1);
+    assert.match(out, /server is responsive/);
+    assert.equal(await savedCopy(inst), undefined);
+    assertSamePoints(await points(inst.name), inst.before);
+  } finally {
+    await stop?.();
+  }
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 0, out);
+  await assertMigrated(inst);
 });
 
 test('a write that lands after the copy was checked still stops the run, with the original in place', async () => {
@@ -664,15 +746,16 @@ test('a name that disappeared without any reindex is not taken over', async () =
   assert.equal(await aliasTarget(inst.name), undefined);
 });
 
-test('the collection in use is never cleaned up as a leftover, even without its stamp', async () => {
+test('the collection in use is never cleaned up as a leftover, even with the damaged stamp of an earlier version', async () => {
   const inst = await install();
   assert.equal((await reindex(inst)).code, 0);
   const live = await aliasTarget(inst.name);
-  const stamp = (await points(live)).find((p) => p.payload.id === STAMP_ID);
-  await qdrant.call('POST', `/collections/${live}/points/delete?wait=true`, { points: [stamp.id] });
+  const held = await points(live);
+  const stamp = held.find((p) => p.payload.id === STAMP_ID);
+  await putPoint(live, { ...stamp, payload: { ...stamp.payload, stamp: DAMAGED_STAMP } });
   const { code, out } = await reindex(inst, { model: 'mxbai-embed-large' });
   assert.equal(code, 0, out);
-  assert.equal((await points(live)).length, 4);
+  assert.equal((await points(live)).length, held.length);
 });
 
 test('a write that lands during a later reindex stops it, with the alias where it was', async () => {
@@ -735,6 +818,7 @@ test('a collection that was in use is never deleted, even when its model comes r
   const { code, out } = await reindex(inst);
   assert.equal(code, 0, out);
   assert.ok((await collectionsOf(inst.name)).includes(first), 'kept');
+  assert.doesNotMatch(out, /left alone/, 'it was finished, so it is no leftover');
   assertSamePoints(await points(first), held);
 });
 
@@ -806,7 +890,7 @@ async function leaveOldPartialRun(inst) {
     points: [
       { id: 1, vector: vectorFor('tides', 384), payload: { id: 'ocean-tides', userId: USER, data: 'tides' } },
       { id: 2, vector: vectorFor('bread', 384), payload: { id: 'bread-oven', userId: USER, data: 'bread' } },
-      { id: 3, vector: vectorFor('stamp', 384), payload: { id: STAMP_ID, userId: '_um_system', data: 'embedding-stamp', stamp: { memory: { config: { embedder: { config: { apiKey: KEY } } } }, collection: target } } },
+      { id: 3, vector: vectorFor('stamp', 384), payload: { id: STAMP_ID, userId: '_um_system', data: 'embedding-stamp', stamp: { ...DAMAGED_STAMP, collection: target } } },
     ],
   });
   state.phase_completed = 4;
@@ -819,11 +903,17 @@ async function leaveOldPartialRun(inst) {
 test('a new run replaces what an earlier partial run left: no doubled docs, no stored key', async () => {
   const inst = await install({ facts: [] });
   const target = await leaveOldPartialRun(inst);
+  // Not a name that a reindex gives, so not its to remove, whatever is in it.
+  const other = `${target}_kept`;
+  await createCollection(other, 384);
+  await putPoint(other, (await points(target)).find((p) => p.payload.id === STAMP_ID));
   const { code, out } = await reindex(inst);
   assert.equal(code, 0, out);
   await assertMigrated(inst, { facts: [] });
-  assert.equal((await collectionsOf(inst.name)).includes(target), false, 'removed, not left beside the new one');
-  for (const name of await collectionsOf(inst.name)) assert.doesNotMatch(JSON.stringify(await points(name)), /must-not-be-stored/);
+  const left = await collectionsOf(inst.name);
+  assert.equal(left.includes(target), false, 'removed, not left beside the new one');
+  assert.ok(left.includes(other));
+  for (const name of left.filter((n) => n !== other)) assert.doesNotMatch(JSON.stringify(await points(name)), /must-not-be-stored/);
 });
 
 test('a collection that only looks like a leftover is named and left alone: a date is eight hex digits too', async () => {
@@ -850,7 +940,7 @@ test('--resume refuses an earlier run whose stamp is damaged, and says how to cl
   await leaveOldPartialRun(inst);
   const { code, out } = await reindex(inst, { flags: ['--resume'] });
   assert.equal(code, 1);
-  assert.match(out, /without --resume/);
+  assert.match(out, /version that could not finish a reindex.*without --resume/);
   assert.equal(await aliasTarget(inst.name), undefined);
   assertSamePoints(await points(inst.name), inst.before, 'the live collection is untouched');
 });
@@ -862,6 +952,16 @@ test('the wrong MEM0_USER_ID is refused before anything is built: the server wou
   assert.match(out, /MEM0_USER_ID/);
   assert.deepEqual(await collectionsOf(inst.name), [inst.name]);
   assert.equal(existsSync(inst.checkpoint), false);
+});
+
+test('entries of another user id are not rebuilt, and the run says how many stay behind', async () => {
+  const inst = await install();
+  await putPoint(inst.name, { ...storedLater('nomic-embed-text'), payload: { ...storedLater('nomic-embed-text').payload, userId: 'someone-else' } });
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  assert.match(out, /1 entries belong to another user id.*stay in the old collection/);
+  assert.equal((await points(inst.name)).some((p) => p.id === LATER), false);
+  assert.ok((await points(await savedCopy(inst))).some((p) => p.id === LATER));
 });
 
 test('a missing collection is refused, not created', async () => {

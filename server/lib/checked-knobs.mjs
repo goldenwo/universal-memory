@@ -54,3 +54,15 @@ export function requireCheckedKnob(name, env = process.env) {
   }
   return value;
 }
+
+/**
+ * Where the server answers from this machine. MEM0_MCP_PORT is the port it listens on, or for
+ * compose the `address:port` it is published on (server/.env.example).
+ */
+export function serverUrl(env = process.env) {
+  const raw = env.MEM0_MCP_PORT?.trim() ?? '';
+  const colon = raw.lastIndexOf(':');
+  const host = raw.slice(0, Math.max(colon, 0));
+  const port = requireCheckedKnob('MEM0_MCP_PORT', { MEM0_MCP_PORT: raw.slice(colon + 1) });
+  return `http://${host === '' || host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`;
+}

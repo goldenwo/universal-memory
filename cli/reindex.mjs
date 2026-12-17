@@ -20,11 +20,9 @@
  *   1. Stamp-vs-env mismatch gate — refuse if the active stamp already matches
  *      env (`UM_EMBEDDING_PROVIDER`/`UM_EMBEDDING_MODEL`); reindex would be a
  *      no-op (test 2).
- *   2. Server-responsive gate — refuse if the API server answers /api/state at
- *      `serverProbeUrl`; the server holds connections to the source collection
- *      and a concurrent reindex risks split state (test 3). Operators can pass
- *      `--no-server-probe` to bypass when the probe URL is wrong but they're
- *      certain the server is stopped (test 5).
+ *   2. Server gate — refuse unless nothing listens where MEM0_MCP_PORT says the
+ *      server is: what it saves during a run can be lost. Repeated on --resume
+ *      and before phase 5. `--no-server-probe` skips it.
  *   3. Estimate-and-confirm gate — print {entries, tokens, cost_usd} and (in
  *      interactive mode) prompt before proceeding so operators see the cost
  *      before any embedding API calls (test 6).
@@ -122,7 +120,7 @@ import { embed, expectedEmbeddingDim, getEmbedderConfig } from '../server/lib/em
 import { readStamp, writeStamp } from '../server/lib/embedding-stamp.mjs';
 import { umGetAll, FULL_SCAN_LIMIT } from '../server/lib/mem0-read.mjs';
 import { getRealClient } from '../server/lib/qdrant-client-resolver.mjs';
-import { requireCheckedKnob } from '../server/lib/checked-knobs.mjs';
+import { requireCheckedKnob, serverUrl } from '../server/lib/checked-knobs.mjs';
 import { parseFrontmatter } from '../server/lib/frontmatter.mjs';
 import { resolveHistoryDbPath } from '../server/lib/history-db-path.mjs';
 import { indexRecord } from '../server/lib/index-record.mjs';
@@ -136,7 +134,6 @@ const SCHEMA_VERSION = 1;
 // rather than promoted to a shared constants module because only one CLI call
 // site needs it. Promote if a third call site appears.
 const RESOLVED_USER_ID = process.env.MEM0_USER_ID || 'test-user';
-const DEFAULT_SERVER_PROBE_URL = 'http://localhost:6335';
 const DEFAULT_COLLECTION = 'memories';
 // Conservative per-entry token estimate used until snapshot phase (DE10) walks
 // real fact bodies. Phase 1's job is to give an order-of-magnitude cost preview
@@ -285,22 +282,22 @@ async function countVaultMarkdownFiles(vaultDir) {
 }
 
 /**
- * Probe the API server at `<serverProbeUrl>/api/state`. Returns true if the
- * server responded (any HTTP response — even 4xx/5xx counts as "responsive"
- * because something is listening), false if the connection failed or the
- * fetch threw. Phase 1 refuses to proceed when the probe says responsive.
- *
- * @param {Function} fetchFn
- * @param {string} url
- * @returns {Promise<boolean>}
+ * Refuses unless nothing listens at `url`. Only a refused connection says so: a server that is
+ * starting, hangs or answers with an error can still write.
  */
-async function probeServer(fetchFn, url) {
+async function requireServerStopped({ fetch, url, timeoutMs = 5000 }) {
+  let found;
   try {
-    await fetchFn(`${url.replace(/\/$/, '')}/api/state`);
-    return true;
-  } catch {
-    return false;
+    await fetch(`${url}/api/state`, { signal: AbortSignal.timeout(timeoutMs) });
+    found = `server is responsive at ${url}`;
+  } catch (err) {
+    if (err.cause?.code === 'ECONNREFUSED') return;
+    found = `cannot tell whether a server runs at ${url} (${err.cause?.message || err.message})`;
   }
+  throw new Error(
+    `${found}; stop it before reindex, and keep it stopped until the run has finished. ` +
+    'If that is not the universal-memory server, add --no-server-probe',
+  );
 }
 
 /**
@@ -355,7 +352,8 @@ export async function resolveTargetDim({ env, memory }) {
  * @param {number} [params.toDim]
  *   Vector size of the new model, from `resolveTargetDim`. Omitted → the pricing entry's `dim`.
  * @param {string} [params.alias='memories'] - The public collection name.
- * @param {string} [params.serverProbeUrl='http://localhost:6335']
+ * @param {string} [params.serverProbeUrl] - Where the server would answer; from MEM0_MCP_PORT by default.
+ * @param {number} [params.probeTimeoutMs]
  * @param {boolean} params.noServerProbe
  * @param {boolean} params.confirmInteractive
  *   `true` means `--confirm` was passed; the operator pre-approved the run, so
@@ -373,7 +371,8 @@ export async function runPhase1Validate({
   pricing,
   toDim,
   alias = DEFAULT_COLLECTION,
-  serverProbeUrl = DEFAULT_SERVER_PROBE_URL,
+  serverProbeUrl = serverUrl(env),
+  probeTimeoutMs,
   noServerProbe,
   confirmInteractive,
   fetch = globalThis.fetch,
@@ -412,19 +411,8 @@ export async function runPhase1Validate({
     );
   }
 
-  // 2. Server-responsive gate (skippable via --no-server-probe).
-  if (!noServerProbe) {
-    const responsive = await probeServer(fetch, serverProbeUrl);
-    if (responsive) {
-      throw new Error(
-        `server is responsive at ${serverProbeUrl}; stop it before reindex (the server holds connections to the source collection)`,
-      );
-    }
-    // Unreachable: refuse with explicit choices.
-    throw new Error(
-      `no server answers at ${serverProbeUrl}. It can still run on another port or machine: stop it, then run again with --no-server-probe, which skips this check`,
-    );
-  }
+  // 2. Server gate (skippable via --no-server-probe).
+  if (!noServerProbe) await requireServerStopped({ fetch, url: serverProbeUrl, timeoutMs: probeTimeoutMs });
 
   // 3. Walk vault + count Qdrant entries → estimate.
   // DE9 simplification: we count `.md` files under UM_VAULT_DIR as a proxy for
@@ -1015,12 +1003,14 @@ export async function runReindex(opts) {
 
   const checkpoint = createCheckpointClient(checkpointPath);
   let state = null;
-  if (noServerProbe) {
-    io.stderr.write(
-      '[reindex] not looking for a running server: stop the server if it is still up, and keep it stopped until this run has ' +
-      'finished. A memory it saves meanwhile stops the run with nothing lost; one it saves in the last moments can be lost\n',
-    );
-  }
+  io.stderr.write(
+    `[reindex] ${noServerProbe ? 'not looking for a running server' : `looking for a running server at ${serverUrl(env)} only`}. ` +
+    'Stop the server, wherever it runs, and keep it stopped until this run has finished. A memory it saves meanwhile stops ' +
+    'the run with nothing lost; one it saves in the last moments can be lost\n',
+  );
+  const serverStopped = async () => {
+    if (!noServerProbe) await requireServerStopped({ fetch: globalThis.fetch, url: serverUrl(env) });
+  };
 
   if (resume) {
     state = await checkpoint.read();
@@ -1030,6 +1020,7 @@ export async function runReindex(opts) {
     }
     assertShapeHasDim(state.to); // now, not at phase 4: everything is re-embedded in between
     io.stdout.write(`[reindex] resuming from checkpoint (phase_completed=${state.phase_completed})\n`);
+    if (state.phase_completed < 5) await serverStopped();
     const { to } = state;
     if (to.provider !== env.UM_EMBEDDING_PROVIDER || to.model !== env.UM_EMBEDDING_MODEL) {
       throw new Error(
@@ -1166,6 +1157,9 @@ export async function runReindex(opts) {
     });
   }
 
+  // Phase 5 can delete the original. A server that was started since would write to it.
+  if (state.phase_completed < 5) await serverStopped();
+
   const expectedCount =
     (state.snapshot?.vault_paths?.length || 0) +
     (state.snapshot?.fact_ids?.length || 0) -
@@ -1262,20 +1256,22 @@ Usage: node cli/reindex.mjs [--confirm] [--resume] [--no-server-probe]
 
 Run it from a checkout with the server stopped, after \`npm ci\` in server/.
 The server's own settings are the right environment:
-  node --env-file=server/.env cli/reindex.mjs --confirm --no-server-probe
+  node --env-file=server/.env cli/reindex.mjs --confirm
 
 Required env: UM_EMBEDDING_PROVIDER, UM_EMBEDDING_MODEL (the new ones),
               UM_VAULT_DIR, the provider's API key if it needs one.
 Optional env: MEM0_USER_ID (default 'test-user'; must be the server's),
               QDRANT_HOST (localhost), QDRANT_PORT (6333),
-              QDRANT_COLLECTION (default 'memories').
+              QDRANT_COLLECTION (default 'memories'),
+              MEM0_MCP_PORT (6335; where to look for a running server).
 
 Flags:
   --confirm             skip the phase-1 estimate prompt
   --resume              read checkpoint; skip already-completed phases
-  --no-server-probe     do not look for a running server. Stop it first and keep it
-                        stopped: a memory it saves meanwhile stops the run, and
-                        one saved at the very end can be lost
+  --no-server-probe     do not check that the server is stopped. The check looks on
+                        this machine only, at the port in MEM0_MCP_PORT. A memory
+                        saved during a run stops it, and one saved at the very end
+                        can be lost
   --keep-old            accepted, changes nothing: the old collection is always
                         kept, and the report names it
   --dry-run             run phase 1 only (validate + estimate)

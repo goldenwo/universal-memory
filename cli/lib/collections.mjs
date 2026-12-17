@@ -11,8 +11,9 @@
 // start from nothing or from a collection that a server has created since. Every later reindex moves
 // the alias in one atomic request.
 //
-// Two rules keep entries safe. A collection that was ever in use is not deleted, except the
-// original in that first move, after its copy has been checked. And the entries in use must be
+// Two rules keep entries safe. A collection that is in use is not deleted, except the original in
+// that first move, after its copy has been checked; one that was in use goes only when its stamp is
+// the damaged one that can hold API keys (clearLeftovers). And the entries in use must be
 // the ones the run started from, by `fingerprint`: a server that wrote in between, during a pause
 // or because it was not stopped, would have its writes left behind.
 //
@@ -103,9 +104,9 @@ export function createCollections(client, out) {
   }
 
   /**
-   * Deletes the rebuilt collections of `alias` that versions up to 1.32.1 left with a damaged stamp:
-   * it is the whole mem0 setup and can hold provider API keys. Any other that no reindex finished is
-   * only named. By its name it can also be something the user made (a date is eight hex digits).
+   * Deletes the rebuilt collections of `alias` that versions up to 1.32.1 gave a damaged stamp, unless
+   * in use: it is the whole mem0 setup and can hold provider API keys. Any other that no reindex
+   * finished is only named. By its name it can also be something the user made (a date is eight hex digits).
    */
   async function clearLeftovers(alias) {
     const { aliases } = await client.getAliases();
@@ -116,7 +117,7 @@ export function createCollections(client, out) {
       const stamps = (await systemRecords(name)).map((r) => r.stamp);
       if (stamps.some((s) => typeof s?.provider === 'string')) continue;
       if (stamps.some((s) => s?.memory)) {
-        out.write(`[reindex] removing ${name}: an earlier version left it unfinished, with the provider setup stored in it\n`);
+        out.write(`[reindex] removing ${name}, which nothing uses: an earlier version stored its whole provider setup there, which can hold API keys\n`);
         await client.deleteCollection(name);
       } else {
         unfinished.push(name);
