@@ -53,6 +53,13 @@ export function resolveApiKey(env) {
   return null;
 }
 
+// cli/ tools call this too: a checkout has its packages in server/node_modules, where an import
+// written in cli/ does not find them.
+export async function createOpenAiClient(apiKey) {
+  const { default: OpenAI } = await import('openai');
+  return new OpenAI({ apiKey });
+}
+
 export function validateKeyFormat(key) {
   return typeof key === 'string' && key.startsWith('sk-');
 }
@@ -200,8 +207,7 @@ export async function summarizerInvoke(prompt, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   let raw;
   try {
@@ -257,8 +263,7 @@ export async function contradictionJudgeInvoke(prompt, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   let raw;
   try {
@@ -317,8 +322,7 @@ export async function answerGradeInvoke(prompt, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   let raw;
   try {
@@ -367,8 +371,7 @@ export async function embed(text, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   let raw;
   try {
@@ -426,8 +429,7 @@ export async function factsInvoke(text, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   // Deterministic by default (temperature 0), matching the two structured-output judges
   // (contradictionJudgeInvoke / answerGradeInvoke). Extraction is a single-shot structured

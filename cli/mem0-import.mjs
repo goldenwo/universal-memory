@@ -26,9 +26,10 @@ import {
   buildImportMetadata,
 } from './lib/mem0-import-manifest.mjs';
 import { umAdd } from '../server/lib/add.mjs';
-import { defaults as openaiDefaults, requestParams } from '../server/lib/provider/openai.mjs';
+import { createOpenAiClient, defaults as openaiDefaults, requestParams } from '../server/lib/provider/openai.mjs';
 import { embed } from '../server/lib/embed.mjs';
 import { classifyLane } from '../server/lib/lane-classifier.mjs';
+import { getRealClient } from '../server/lib/qdrant-client-resolver.mjs';
 
 export function md5(s) {
   return createHash('md5').update(s).digest('hex');
@@ -118,11 +119,7 @@ async function readExistingManifest(p) {
 // a model without temperature 0 (the luna models) is not sent one (2026-10-23 migration).
 export function makeJudgeInvoke(env, { client: providedClient } = {}) {
   return async (system, user) => {
-    let client = providedClient;
-    if (!client) {
-      const { default: OpenAI } = await import('openai');
-      client = new OpenAI({ apiKey: env.OPENAI_API_KEY });
-    }
+    const client = providedClient ?? await createOpenAiClient(env.OPENAI_API_KEY);
     const model = env.UM_IMPORT_JUDGE_MODEL || env.UM_FACTS_MODEL || openaiDefaults.factsModel;
     const resp = await client.chat.completions.create({
       ...requestParams(model, { temperature: 0 }),
@@ -331,9 +328,9 @@ export async function runApplyWrite({ memory, qc, collection, userId, rows, impo
   return { written, skippedUnchanged, failed, count: counted.count };
 }
 
-// CLI dispatch. The apply path's heavy deps (@qdrant, reindex/createMemoryInstance,
-// embedding-stamp) are dynamic-imported so the module loads anywhere the stage
-// functions are imported for testing; they resolve at runtime in the deps-flat image.
+// CLI dispatch. Packages are installed in server/ only, so this file imports none by name: its OpenAI
+// and Qdrant clients come from server/lib. The apply path's heavy modules are dynamic-imported, so the
+// stage functions can be imported for testing without them.
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const args = parseArgs(argv);
   // Default workdir is OUTSIDE the repo (private; holds the operator's personal facts).
@@ -346,13 +343,11 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const records = dump.split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l));
     await runJudge({ records, workdir, invoke: makeJudgeInvoke(env), yes: args.yes });
   } else if (args.stage === 'apply') {
-    const { QdrantClient } = await import('@qdrant/js-client-rest');
     const { createMemoryInstance } = await import('./reindex.mjs');
     const { readStamp } = await import('../server/lib/embedding-stamp.mjs');
     const collection = env.QDRANT_COLLECTION || 'memories';
     const memory = await createMemoryInstance({ env, collection });
-    const { requireCheckedKnob } = await import('../server/lib/checked-knobs.mjs');
-    const qc = new QdrantClient({ host: env.QDRANT_HOST || 'localhost', port: requireCheckedKnob('QDRANT_PORT', env) });
+    const qc = await getRealClient(memory);
     const { rows } = parseManifest(await fs.readFile(args.manifest || path.join(workdir, 'manifest.jsonl'), 'utf8'));
     const { userId } = await runApplyPreflights({ env, memory, rows, readStampFn: readStamp, embedFn: (t) => embed(t) });
     if (!args.yes) {
