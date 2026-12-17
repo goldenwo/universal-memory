@@ -128,6 +128,22 @@ export async function umGetAll(memory, { userId, limit = DEFAULT_LIMIT } = {}, {
   return { results: (res?.points ?? []).map(projectPoint) };
 }
 
+/** As umGetAll, but every entry, page by page: no limit cuts it short. */
+export async function umGetEvery(memory, { userId } = {}, { getClient = getRealClient } = {}) {
+  const client = await getClient(memory);
+  const collection = memory.config.vectorStore.config.collectionName;
+  const results = [];
+  let offset;
+  do {
+    const page = await client.scroll(collection, {
+      filter: scopeFilter(userId), limit: 1000, offset, with_payload: true, with_vector: false,
+    });
+    results.push(...page.points.map(projectPoint));
+    offset = page.next_page_offset;
+  } while (offset != null);
+  return { results };
+}
+
 /**
  * Native dense search replacement for mem0 search() (#231 A9 finding).
  *

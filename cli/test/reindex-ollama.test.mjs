@@ -5,7 +5,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createMemoryInstance, runReindex } from '../reindex.mjs';
 import { tempDir } from '../../server/test/helpers/tmpdir.mjs';
@@ -29,7 +29,8 @@ function workdir() {
   const quiet = { write: () => true };
   return {
     checkpointPath,
-    checkpoint: () => JSON.parse(readFileSync(checkpointPath, 'utf8')),
+    // A run that finished has archived it.
+    checkpoint: () => JSON.parse(readFileSync([`${checkpointPath}.archive.json`, checkpointPath].find(existsSync), 'utf8')),
     opts: { vaultDir, checkpointPath, confirm: true, noServerProbe: true, io: { stdout: quiet, stderr: quiet } },
   };
 }
@@ -41,14 +42,13 @@ test('runReindex to an Ollama model: the rebuilt collection and the checkpoint t
   const w = workdir();
   const network = useFakeNetwork(t, { ollama: fakeOllama({ models }), qdrant, env: { UM_EMBEDDING_MODEL: 'all-minilm' } });
   try {
-    // The alias swap (phase 5) needs more of Qdrant than the fake has; what counts is done by then.
-    await runReindex({ ...w.opts, env: process.env }).catch(() => {});
+    await runReindex({ ...w.opts, env: process.env });
   } finally {
     network.restore();
   }
   const state = w.checkpoint();
   assert.deepEqual(state.to, { provider: 'ollama', model: 'all-minilm', dim: 384 });
-  assert.ok(state.phase_completed >= 3, `rebuild must finish, stopped after phase ${state.phase_completed}`);
+  assert.equal(state.phase_completed, 7);
   const rebuilt = qdrant.collections.get(state.target_collection);
   assert.equal(rebuilt.size, 384);
   assert.equal([...rebuilt.points.values()].filter((p) => p.payload.id === 'seed-1').length, 1);
@@ -86,23 +86,19 @@ test('runReindex from a 1536 collection to text-embedding-3-large: the rebuilt c
     },
   });
   try {
-    // It stops where it writes the stamp (phase 4), a fault of its own for every model. The size is
-    // settled by then, and phase_completed below shows that nothing failed before.
-    await runReindex({ ...w.opts, env: process.env }).catch(() => {});
+    await runReindex({ ...w.opts, env: process.env });
   } finally {
     network.restore();
   }
   const state = w.checkpoint();
   assert.deepEqual(state.to, { provider: 'openai', model: 'text-embedding-3-large', dim: 3072 });
-  assert.ok(state.phase_completed >= 3, `rebuild must finish, stopped after phase ${state.phase_completed}`);
+  assert.equal(state.phase_completed, 7);
   const rebuilt = qdrant.collections.get(state.target_collection);
   assert.equal(rebuilt.size, 3072);
   assert.equal([...rebuilt.points.values()].filter((p) => p.payload.id === 'seed-1').length, 1);
 });
 
-test('runReindex refuses when the collection it would fill has another size than the one to be recorded', async (t) => {
-  // Both sizes come from the pricing table, so on a fresh run they agree. A checkpoint recorded for
-  // another model is how they can still differ.
+test('runReindex --resume refuses a checkpoint of another provider, with another vector size', async (t) => {
   const qdrant = fakeQdrant();
   qdrant.collections.set('memories', { size: 3072, points: new Map() });
   const w = workdir();
@@ -115,11 +111,31 @@ test('runReindex refuses when the collection it would fill has another size than
     env: { UM_EMBEDDING_PROVIDER: 'google', UM_EMBEDDING_MODEL: 'gemini-embedding-2', UM_GOOGLE_API_KEY: 'AIza-test-1234567890abcdef' },
   });
   try {
-    await assert.rejects(runReindex({ ...w.opts, resume: true, env: process.env }), /size 3072.*openai\/text-embedding-3-small.*1536/);
+    await assert.rejects(runReindex({ ...w.opts, resume: true, env: process.env }), /checkpoint is for openai\/text-embedding-3-small.*google\/gemini-embedding-2/);
   } finally {
     network.restore();
   }
   assert.deepEqual(embeds(network.requests), []);
+  assert.deepEqual([...qdrant.collections.keys()], ['memories'], 'nothing was created');
+});
+
+test('runReindex --resume with another size in the checkpoint than the model has stops, with the collection in use as it was', async (t) => {
+  const qdrant = fakeQdrant();
+  const live = { size: 768, points: new Map() };
+  qdrant.collections.set('memories', live);
+  const w = workdir();
+  writeFileSync(w.checkpointPath, JSON.stringify({
+    schema_version: 1, phase_completed: 1, from: null, to: { provider: 'ollama', model: 'all-minilm', dim: 512 },
+    target_collection: 'memories_0badc0de', processed_ids: [],
+  }));
+  const network = useFakeNetwork(t, { ollama: fakeOllama({ models }), qdrant, env: { UM_EMBEDDING_MODEL: 'all-minilm' } });
+  try {
+    await assert.rejects(runReindex({ ...w.opts, resume: true, env: process.env }));
+  } finally {
+    network.restore();
+  }
+  assert.ok(w.checkpoint().phase_completed < 3);
+  assert.equal(qdrant.collections.get('memories'), live);
 });
 
 test('runReindex --resume after the model was changed to one of another size refuses before it embeds the vault', async (t) => {
@@ -134,11 +150,12 @@ test('runReindex --resume after the model was changed to one of another size ref
     ollama: fakeOllama({ models: { ...models, 'nomic-embed-text': 768 } }), qdrant, env: { UM_EMBEDDING_MODEL: 'nomic-embed-text' },
   });
   try {
-    await assert.rejects(runReindex({ ...w.opts, resume: true, env: process.env }), /size 768.*ollama\/all-minilm.*384/);
+    await assert.rejects(runReindex({ ...w.opts, resume: true, env: process.env }), /checkpoint is for ollama\/all-minilm.*ollama\/nomic-embed-text/);
   } finally {
     network.restore();
   }
   assert.equal(w.checkpoint().phase_completed, 1);
+  assert.deepEqual(embeds(network.requests), []);
 });
 
 test('createMemoryInstance keeps the size the provider states, with no probe call', async (t) => {

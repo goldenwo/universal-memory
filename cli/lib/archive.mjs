@@ -26,10 +26,8 @@ import fs from 'node:fs/promises';
  *     `EEXIST`/`EPERM` (depending on Node version + filesystem). We mirror the
  *     unlink-fallback pattern from `server/lib/vault-write.mjs` to keep the
  *     happy path working on NTFS.
- *   • If the operator passed `--keep-old=false`, that decision is honored at
- *     the orchestrator level — phase 7 reports it, but the actual collection
- *     drop is delegated to a separate cleanup pass (out of scope for the
- *     phase-function unit; DE12's e2e exercises real cleanup).
+ *   • The old collection is never removed; the report names it
+ *     (`state.old_collection`, from phase 5) so the operator can.
  *
  * Atomic-phase-advance: same optional-state pattern as phases 4-6. Phase 7's
  * advance is the LAST checkpoint write; after it completes the next
@@ -87,7 +85,10 @@ export async function runPhase7Report({
         (verify.expected != null ? ` (expected=${verify.expected}, actual=${verify.actual})` : '') +
         `\n`
       : '') +
-    `Target collection: ${state?.target_collection ?? '(unknown)'}\n`,
+    `Target collection: ${state?.target_collection ?? '(unknown)'}\n` +
+    (state?.old_collection
+      ? `Old collection: ${state.old_collection} (kept as it was; delete it in Qdrant once you no longer need to go back)\n`
+      : ''),
   );
 
   // Atomic-phase-advance: this MUST happen before the archive rename so the

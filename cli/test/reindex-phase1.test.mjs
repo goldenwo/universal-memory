@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { runPhase1Validate, resolveTargetDim } from '../reindex.mjs';
 
 const baseDeps = {
@@ -25,23 +26,49 @@ test('match (no real mismatch) → refuses with no-op error', async () => {
   );
 });
 
-test('server responsive → refuses with stop-server guidance', async () => {
+// What is at the server's port, on real sockets, and whether the run may go on.
+const atPort = {
+  'a server that answers': [(req, res) => res.end('{}'), /server is responsive at .*stop it before reindex/i],
+  'a server that answers with an error': [(req, res) => { res.statusCode = 401; res.end(); }, /server is responsive at .*stop it before reindex/i],
+  'a server that does not answer in time': [() => {}, /cannot tell.*stop it before reindex/i],
+  'a server that drops the connection': [(req) => req.socket.destroy(), /cannot tell.*stop it before reindex/i],
+  'nothing: the connection is refused': [null, null],
+};
+for (const [what, [handler, refusal]] of Object.entries(atPort)) test(`server check, ${what} → ${refusal ? 'refuses' : 'goes on'}`, async () => {
+  const server = http.createServer(handler ?? (() => {}));
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  const serverProbeUrl = `http://127.0.0.1:${server.address().port}`;
+  const close = () => new Promise((r) => { server.closeAllConnections(); server.close(r); });
+  if (!handler) await close();
   const stamp = { read: async () => ({ provider: 'openai', model: 'text-embedding-3-small', dim: 1536 }) };
-  const respondingFetch = async () => ({ ok: true, json: async () => ({}) });
-  const ck = { write: async () => {} };
-  await assert.rejects(
-    () => runPhase1Validate({ ...baseDeps, stamp, fetch: respondingFetch, checkpoint: ck, confirmInteractive: true }),
-    /server is responsive.*stop it before reindex/i,
-  );
+  const written = [];
+  const run = runPhase1Validate({
+    ...baseDeps, fetch: globalThis.fetch, stamp, checkpoint: { write: async (s) => { written.push(s); } }, serverProbeUrl, probeTimeoutMs: 200, noServerProbe: false, confirmInteractive: true,
+  });
+  try {
+    if (refusal) await assert.rejects(run, refusal);
+    else assert.equal((await run).proceed, true);
+    assert.equal(written.length, refusal ? 0 : 1);
+  } finally {
+    if (handler) await close();
+  }
 });
 
-test('server unreachable + no --no-server-probe → refuses with explicit choices', async () => {
+const failure = (code, port) => Object.assign(new Error(`connect ${code} :${port}`), { code, port });
+// A name such as localhost has two addresses, and then the cause holds an error for each.
+for (const [what, cause, goesOn] of [
+  ['refused at both addresses of a name', Object.assign(new AggregateError([failure('ECONNREFUSED', 6335), failure('ECONNREFUSED', 6335)]), { code: 'ECONNREFUSED' }), true],
+  ['refused at one address, no answer at the other', Object.assign(new AggregateError([failure('ECONNREFUSED', 6335), failure('ETIMEDOUT', 6335)]), { code: 'ECONNREFUSED' }), false],
+  ['refused by something else, such as a proxy', failure('ECONNREFUSED', 3128), false],
+  ['no cause given', undefined, false],
+]) test(`server check, ${what} → ${goesOn ? 'goes on' : 'refuses'}`, async () => {
   const stamp = { read: async () => ({ provider: 'openai', model: 'text-embedding-3-small', dim: 1536 }) };
-  const ck = { write: async () => {} };
-  await assert.rejects(
-    () => runPhase1Validate({ ...baseDeps, stamp, checkpoint: ck, noServerProbe: false, confirmInteractive: true }),
-    /could not probe.*--server-url.*--no-server-probe/i,
-  );
+  const run = runPhase1Validate({
+    ...baseDeps, fetch: async () => { throw new TypeError('fetch failed', { cause }); }, stamp, checkpoint: { write: async () => {} },
+    serverProbeUrl: 'http://localhost:6335', noServerProbe: false, confirmInteractive: true,
+  });
+  if (goesOn) assert.equal((await run).proceed, true);
+  else await assert.rejects(run, /cannot tell.*stop it before reindex/i);
 });
 
 test('server unreachable + --no-server-probe → continues', async () => {

@@ -22,6 +22,10 @@ const enumerating = (items) => ({ getAll: async () => items });
 test('readStamp returns null when no stamp doc exists', async () => {
   assert.equal(await readStamp({ memory: stubMemory() }, enumerating([])), null);
 });
+test('readStamp returns only a stamp\'s own fields: a damaged one can hold provider keys', async () => {
+  const items = [{ metadata: { id: '_um_embedding_stamp', stamp: { memory: { config: { apiKey: 'your-api-key' } }, provider: 'google' } } }];
+  assert.deepEqual(await readStamp({ memory: stubMemory() }, enumerating(items)), { provider: 'google' });
+});
 test('readStamp returns stamp when present', async () => {
   const items = [{ metadata: { id: '_um_embedding_stamp', stamp: { provider: 'openai', model: 'text-embedding-3-small', dim: 1536, schema_version: 1 } } }];
   const s = await readStamp({ memory: stubMemory() }, enumerating(items));
@@ -82,6 +86,23 @@ test('writeStamp accepts explicit collection (used by reindex Phase 4)', async (
   assert.equal(collectionRoutedTo, 'memories_a1b2c3d4', 'collection name reaches metadata');
   assert.equal(stampWritten?.provider, 'google');
   assert.equal(stampWritten?.dim, 768);
+});
+test('writeStamp stores the stamp\'s own fields only, and refuses anything that is not a stamp', async () => {
+  // The reindex CLI once passed { memory, collection, stamp } to a client that takes the stamp
+  // alone, and the mem0 config, provider API keys included, was stored as the stamp.
+  const written = [];
+  const deps = {
+    memory: { config: { vectorStore: { config: { collectionName: 'c', host: 'localhost', port: 6333 } } } },
+    _qdrantClient: { upsert: async (_col, { points }) => { written.push(points[0].payload.stamp); } },
+    _embedProviderOverride: { embed: async () => ({ vector: [0], usage: {} }), supports: { embeddings: true } },
+  };
+  const stamp = { provider: 'google', model: 'text-embedding-004', dim: 768 };
+  await writeStamp({ ...deps, stamp: { ...stamp, config: { apiKey: 'your-api-key' } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(written)), [stamp]);
+  for (const wrong of [undefined, {}, { memory: {}, collection: 'c', stamp }, { ...stamp, dim: undefined }]) {
+    await assert.rejects(() => writeStamp({ ...deps, stamp: wrong }), /stamp must be \{ provider, model, dim \}/);
+  }
+  assert.equal(written.length, 1);
 });
 test('compareStamp matches when fields equal', () => {
   const stamp = { provider: 'openai', model: 'text-embedding-3-small', dim: 1536 };

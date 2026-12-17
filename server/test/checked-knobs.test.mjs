@@ -5,10 +5,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { CHECKED_KNOBS, checkedKnob, requireCheckedKnob } from '../lib/checked-knobs.mjs';
+import { CHECKED_KNOBS, checkedKnob, requireCheckedKnob, serverUrl } from '../lib/checked-knobs.mjs';
 
 const CORPUS = ['', ' ', '0', '-1', '1', '1.5', '7.5', '5x', '512k', '1e3', '1e400', '6335',
   '65536', '9007199254740993', '127.0.0.1:6337', '"120"', 'abc'];
+
+test('serverUrl: a bare port, or the address:port that compose publishes the server on', () => {
+  for (const [value, url] of [
+    [undefined, 'http://127.0.0.1:6335'], ['', 'http://127.0.0.1:6335'], ['7001', 'http://127.0.0.1:7001'],
+    ['127.0.0.1:7001', 'http://127.0.0.1:7001'], ['0.0.0.0:7001', 'http://127.0.0.1:7001'],
+    ['192.0.2.7:7001', 'http://192.0.2.7:7001'], ['[::1]:7001', 'http://[::1]:7001'],
+  ]) assert.equal(serverUrl({ MEM0_MCP_PORT: value }), url, String(value));
+  for (const value of ['abc', '127.0.0.1:abc', '0']) assert.throws(() => serverUrl({ MEM0_MCP_PORT: value }), /MEM0_MCP_PORT must be/);
+});
 
 test('checkedKnob: unset or blank is the fallback', () => {
   for (const [name, { fallback }] of Object.entries(CHECKED_KNOBS)) {

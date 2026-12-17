@@ -29,7 +29,7 @@ export const defaults = {
   // text-embedding-004 (2026-01-14). gemini-embedding-2 returns 3072 dims when embedContent
   // sends no outputDimensionality (embed() below sends none). Not exercised live: the Gemini
   // account has been at quota 0 since 2026-05-01 (FIN1). A text-embedding-004 collection
-  // mismatches this stamp at boot and needs `um-cli reindex --confirm`.
+  // mismatches this stamp at boot and needs a reindex (cli/reindex.mjs).
   summarizerModel: 'gemini-3.6-flash',
   embeddingModel: DEFAULT_EMBEDDING_MODEL,
   embeddingDim: listedVectorSize(providerName, DEFAULT_EMBEDDING_MODEL),

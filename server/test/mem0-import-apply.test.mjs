@@ -150,6 +150,20 @@ test('ensureImportCollection: create loses race to mem0ai init but now exists �
   assert.equal(res, false);
 });
 
+test('ensureImportCollection: an alias, which is what a reindex leaves → use it', async () => {
+  const qc = {
+    getCollections: async () => ({ collections: [{ name: 'memories_a1b2c3d4' }] }),
+    // Qdrant's answer, measured on 1.13.0 and 1.19.0.
+    createCollection: async () => {
+      throw Object.assign(new Error('Bad Request'), {
+        status: 400,
+        data: { status: { error: "Wrong input: Can't create collection with name memories. Alias with the same name already exists" } },
+      });
+    },
+  };
+  assert.equal(await ensureImportCollection({ qc, collection: 'memories', embedFn: async () => ({ vector: [0] }) }), false);
+});
+
 test('ensureImportCollection: create fails and still missing → rethrow', async () => {
   const qc = {
     getCollections: async () => ({ collections: [] }),

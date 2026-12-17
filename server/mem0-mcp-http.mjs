@@ -288,7 +288,7 @@ let memory;
 // What a boot that refuses the collection tells the operator to run.
 const REINDEX_HINT =
   'To reindex, stop this server and run from a checkout of the repository: `npm ci` in server/, then ' +
-  '`node --env-file=server/.env cli/reindex.mjs --confirm --no-server-probe`.';
+  '`node --env-file=server/.env cli/reindex.mjs --confirm`.';
 
 /**
  * DE5 — startup guard wired around Memory init. The DI seam exists so the

@@ -264,6 +264,8 @@ export async function ensureImportCollection({ qc, collection, embedFn }) {
     return true;
   } catch (e) {
     if (await exists()) return false; // lost the create race to mem0ai's background init
+    // After a reindex the name is an alias, which the collection list does not show.
+    if (/alias with the same name already exists/i.test(e?.data?.status?.error ?? '')) return false;
     throw e;
   }
 }

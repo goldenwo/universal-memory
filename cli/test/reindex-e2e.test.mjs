@@ -185,9 +185,10 @@ test('reindex e2e: openai → google flips embedding provider end-to-end', { ski
     assert.ok(aliasTarget, 'alias should resolve');
     assert.notEqual(aliasTarget, collection, 'alias should now point at a new collection');
 
-    // Verify both old and new collections exist (keep-old default).
+    // Verify both old and new collections exist. The old one had the public name, which is the
+    // alias now, so it is kept under another.
     const collections = await fetchCollections();
-    assert.ok(collections.includes(collection), 'old collection should still exist');
+    assert.ok(collections.some((n) => n.startsWith(`${collection}_before_reindex_`)), 'old collection should still exist');
     assert.ok(collections.includes(aliasTarget), 'new collection should exist');
 
     // #362: one point per vault doc. Each doc's old point is vault-backed, so it is rebuilt
