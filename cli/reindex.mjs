@@ -118,7 +118,7 @@ import { ProviderError } from '../server/lib/provider/errors.mjs';
 import { umAdd } from '../server/lib/add.mjs';
 import { embed, expectedEmbeddingDim, getEmbedderConfig } from '../server/lib/embed.mjs';
 import { readStamp, writeStamp } from '../server/lib/embedding-stamp.mjs';
-import { umGetAll, FULL_SCAN_LIMIT } from '../server/lib/mem0-read.mjs';
+import { umGetEvery } from '../server/lib/mem0-read.mjs';
 import { getRealClient } from '../server/lib/qdrant-client-resolver.mjs';
 import { requireCheckedKnob, serverUrl } from '../server/lib/checked-knobs.mjs';
 import { parseFrontmatter } from '../server/lib/frontmatter.mjs';
@@ -282,8 +282,8 @@ async function countVaultMarkdownFiles(vaultDir) {
 }
 
 /**
- * Refuses unless nothing listens at `url`. Only a refused connection says so: a server that is
- * starting, hangs or answers with an error can still write.
+ * Refuses unless nothing listens at `url`. Only a connection refused there says so: a server that is
+ * starting, hangs or answers with an error can still write, and a proxy that is down proves nothing.
  */
 async function requireServerStopped({ fetch, url, timeoutMs = 5000 }) {
   let found;
@@ -291,7 +291,7 @@ async function requireServerStopped({ fetch, url, timeoutMs = 5000 }) {
     await fetch(`${url}/api/state`, { signal: AbortSignal.timeout(timeoutMs) });
     found = `server is responsive at ${url}`;
   } catch (err) {
-    if (err.cause?.code === 'ECONNREFUSED') return;
+    if (err.cause?.code === 'ECONNREFUSED' && url.endsWith(`:${err.cause.port}`)) return;
     found = `cannot tell whether a server runs at ${url} (${err.cause?.message || err.message})`;
   }
   throw new Error(
@@ -827,7 +827,7 @@ export { runPhase4Stamp, runPhase5Swap, runPhase6Verify, runPhase7Report };
 //     never opens one (see cli/lib/collections.mjs).
 //   - createVaultAdapter({vaultDir, oldMemory, userId}) — { dir, read(path),
 //     readFact(id) } adapter consumed by phase 3: a vault doc from disk, a
-//     fact-only point via the native umGetAll enumeration (#231 — mem0 3.x
+//     fact-only point via the native enumeration, umGetEvery (#231 — mem0 3.x
 //     getAll cannot scope UM's payloads).
 //   - wrapOldMemoryForReindex(memory, {userId}) — adds a
 //     listFactIds({vaultIds}) method to a Memory instance (the snapshot-time
@@ -870,7 +870,7 @@ export async function createMemoryInstance({ env, collection }) {
  *
  *   - `read`: a `*.md` file under `vaultDir`, in `parseFrontmatter()` shape.
  *   - `readFact`: a fact-only point, `{ id, payload }` as Qdrant holds it. Looked
- *     up via the native enumeration (`umGetAll`, #231 — mem0 3.x getAll cannot
+ *     up via the native enumeration (`umGetEvery`, #231 — mem0 3.x getAll cannot
  *     scope UM's camelCase payloads), whose projection is undone here.
  *
  * readFact caches the enumeration on first miss so repeated
@@ -878,21 +878,13 @@ export async function createMemoryInstance({ env, collection }) {
  * (round-2 #231 review — both snapshot enumerations were seam-less and
  * therefore untestable without a live qdrant).
  */
-export async function createVaultAdapter({ vaultDir, oldMemory, userId, _listAll = umGetAll }) {
+export async function createVaultAdapter({ vaultDir, oldMemory, userId, _listAll = umGetEvery }) {
   let factCache = null;
   async function loadFactCache() {
     if (factCache != null) return factCache;
-    // #231: native enumeration (mem0 3.x getAll rejects camelCase entity
-    // params and can never scope UM's payloads). FULL_SCAN_LIMIT: the old
-    // bare getAll silently capped at mem0's default 100 — a latent U2-class
-    // truncation for any corpus past 100 facts on this SNAPSHOT path.
-    const all = await _listAll(oldMemory, { userId, limit: FULL_SCAN_LIMIT });
+    // Every entry, or the rebuild would leave some behind (mem0's own getAll cannot scope UM's payloads).
+    const all = await _listAll(oldMemory, { userId });
     const rows = all?.results || all || [];
-    // A saturated scan on a SNAPSHOT path is data loss, not a page — fail
-    // loud (round-2 #231 review; reindex needs paging past this scale).
-    if (rows.length >= FULL_SCAN_LIMIT) {
-      throw new Error(`reindex fact-cache scan saturated at FULL_SCAN_LIMIT=${FULL_SCAN_LIMIT} — refusing a truncated snapshot`);
-    }
     const byId = new Map();
     for (const item of rows) {
       if (item?.id) byId.set(item.id, item);
@@ -910,7 +902,7 @@ export async function createVaultAdapter({ vaultDir, oldMemory, userId, _listAll
       if (!item) {
         throw new Error(`vault.readFact: fact-only ID not found in oldMemory: ${id}`);
       }
-      // umGetAll splits a payload into the text, the metadata and a few named fields.
+      // umGetEvery splits a payload into the text, the metadata and a few named fields.
       const { id: _id, memory, metadata, ...fields } = item;
       return { id, payload: { ...metadata, ...fields, data: memory } };
     },
@@ -927,20 +919,15 @@ export async function createVaultAdapter({ vaultDir, oldMemory, userId, _listAll
  *
  * Implemented as a Proxy so all other Memory methods pass through unchanged.
  */
-export function wrapOldMemoryForReindex(memory, { userId, _listAll = umGetAll }) {
+export function wrapOldMemoryForReindex(memory, { userId, _listAll = umGetEvery }) {
   return new Proxy(memory, {
     get(target, prop, receiver) {
       if (prop === 'listFactIds') {
         return async ({ vaultIds = [] } = {}) => {
           const vaultIdSet = new Set(vaultIds);
-          // #231: same native enumeration + full-scan limit + loud
-          // saturation as loadFactCache above (the two must see the SAME
-          // point set).
-          const all = await _listAll(target, { userId, limit: FULL_SCAN_LIMIT });
+          // The same enumeration as loadFactCache above: the two must see the same points.
+          const all = await _listAll(target, { userId });
           const rows = all?.results || all || [];
-          if (rows.length >= FULL_SCAN_LIMIT) {
-            throw new Error(`reindex listFactIds scan saturated at FULL_SCAN_LIMIT=${FULL_SCAN_LIMIT} — refusing a truncated snapshot`);
-          }
           const out = [];
           for (const item of rows) {
             const id = item?.id;

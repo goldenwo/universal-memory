@@ -270,9 +270,11 @@ export function createCollections(client, out) {
         // The name is a collection again: a container that keeps restarting can create an empty
         // one between the delete and the alias. The status differs by Qdrant version.
         if (/already exists/i.test(reasonOf(err)) && attempt < ALIAS_ATTEMPTS) continue;
+        // A delete whose answer was lost can have gone through: then they are in the marked copy.
+        const moved = await movedTo(alias).catch(() => null);
         throw new Error(
           `could not point ${alias} at the rebuilt collection: ${reasonOf(err)}. ` +
-          `No entry is lost: the old ones are in ${oldEntries}, the rebuilt ones in ${collection}. ` +
+          `No entry is lost: the old ones are in ${moved?.saved ?? oldEntries}, the rebuilt ones in ${collection}. ` +
           'Run the same command again with --resume added to finish',
           { cause: err },
         );

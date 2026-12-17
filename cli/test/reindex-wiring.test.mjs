@@ -629,6 +629,22 @@ test('a damaged stamp on the collection in use does not carry the key into the c
   assert.equal((out + await readFile(inst.checkpoint, 'utf8')).includes(KEY), false);
 });
 
+test('when the delete went through but its answer was lost, the message names the copy and --resume finishes', async () => {
+  const inst = await install();
+  let lost = false;
+  qdrant.intercept = async (method, url) => {
+    if (lost || method !== 'DELETE' || url !== `/collections/${inst.name}`) return undefined;
+    lost = true;
+    await qdrant.call(method, url);
+    return stopped();
+  };
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 1);
+  assert.ok(out.includes(`the old ones are in ${await savedCopy(inst)},`), out);
+  assert.equal((await reindex(inst, { flags: ['--resume'] })).code, 0);
+  await assertMigrated(inst);
+});
+
 test('a run that does not look for a server says to keep it stopped, and what happens otherwise', async () => {
   const inst = await install();
   failOnce((method, url) => method === 'PUT' && /_before_reindex_\d+$/.test(url));

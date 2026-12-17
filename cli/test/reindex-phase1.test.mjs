@@ -54,6 +54,15 @@ for (const [what, [handler, refusal]] of Object.entries(atPort)) test(`server ch
   }
 });
 
+test('server check, a connection refused by something else, such as a proxy → refuses', async () => {
+  const stamp = { read: async () => ({ provider: 'openai', model: 'text-embedding-3-small', dim: 1536 }) };
+  const fetch = async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3128'), { code: 'ECONNREFUSED', port: 3128 }) }); };
+  await assert.rejects(
+    () => runPhase1Validate({ ...baseDeps, fetch, stamp, checkpoint: { write: async () => {} }, serverProbeUrl: 'http://127.0.0.1:6335', noServerProbe: false, confirmInteractive: true }),
+    /cannot tell.*3128.*stop it before reindex/i,
+  );
+});
+
 test('server unreachable + --no-server-probe → continues', async () => {
   const stamp = { read: async () => ({ provider: 'openai', model: 'text-embedding-3-small', dim: 1536 }) };
   const ck = { write: async () => {} };
