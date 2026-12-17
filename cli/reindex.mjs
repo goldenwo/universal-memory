@@ -102,7 +102,7 @@
  *   - runPhase2Snapshot({ ... }) → { vault_paths, fact_ids }
  *   - runPhase3Rebuild({ ... })  → { processed, cancelled? }
  *   - runPhase4Stamp({ ... })    → void
- *   - runPhase5Swap({ ... })     → void
+ *   - runPhase5Swap({ ... })     → false when an earlier run had moved the alias, else true
  *   - runPhase6Verify({ ... })   → { matches, expected, actual, stamp }
  *   - runPhase7Report({ ... })   → { archivedTo? }
  *   - installSigintHandler({ ... }) → disposer
@@ -1062,7 +1062,7 @@ export async function runReindex(opts) {
       alias,
       noServerProbe,
       // confirmInteractive=true means "operator pre-approved via --confirm,
-      // skip the prompt" (per phase 1's JSDoc at line 305-307). Pass the
+      // skip the prompt" (per phase 1's JSDoc). Pass the
       // flag through unchanged — earlier inversion was a B1-class bug
       // caught in PR #45 review.
       confirmInteractive: !!confirm,

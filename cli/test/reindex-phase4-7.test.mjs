@@ -42,7 +42,7 @@ test('runPhase5Swap refuses if target collection has no stamp (resume defensive 
   const qdrant = { updateAlias: async () => { throw new Error('should not reach swap'); } };
   await assert.rejects(
     () => runPhase5Swap({ qdrant, alias: 'memories', targetCollection: 'memories_a1b2c3d4', stamp }),
-    /no stamp.*rerun --resume from phase 4/i,
+    /has no stamp.*run again without --resume/i,
   );
 });
 

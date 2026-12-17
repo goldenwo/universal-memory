@@ -11,11 +11,16 @@
 // start from nothing or from a collection that a server has created since. Every later reindex moves
 // the alias in one atomic request.
 //
-// Two rules keep entries safe. A collection that is in use is not deleted, except the original in
-// that first move, after its copy has been checked; one that was in use goes only when its stamp is
-// the damaged one that can hold API keys (clearLeftovers). And the entries in use must be
-// the ones the run started from, by `fingerprint`: a server that wrote in between, during a pause
-// or because it was not stopped, would have its writes left behind.
+// What a reindex deletes, all of it from here:
+// - the original in that first move, after its copy has been checked (setAside);
+// - a collection that a server made under the public name in that gap, while it has no entry (setAside);
+// - a collection to which versions up to 1.32.1 gave a damaged stamp, which can hold API keys, when no
+//   alias leads to it (clearLeftovers);
+// - `memories_entities`, when it is empty (deleteIfEmpty).
+// Everything else that earlier runs left is named, never deleted.
+//
+// The entries in use must also be the ones the run started from, by `fingerprint`: what a server wrote
+// in between, during a pause or because it was not stopped, would be left behind.
 //
 // Nothing here goes through mem0: opening a mem0 Memory creates the collection when it is
 // missing, which in that gap would put an empty one back under the public name.
@@ -104,28 +109,26 @@ export function createCollections(client, out) {
   }
 
   /**
-   * Deletes the rebuilt collections of `alias` that versions up to 1.32.1 gave a damaged stamp, unless
-   * in use: it is the whole mem0 setup and can hold provider API keys. Any other that no reindex
-   * finished is only named. By its name it can also be something the user made (a date is eight hex digits).
+   * Deletes what versions up to 1.32.1 rebuilt with a damaged stamp: that is the whole mem0 setup and can
+   * hold provider API keys. Names every other collection of an earlier reindex. By its name one can also
+   * be something the user made (a date is eight hex digits).
    */
   async function clearLeftovers(alias) {
     const { aliases } = await client.getAliases();
-    const unfinished = [];
+    const unused = [];
     for (const { name } of (await client.getCollections()).collections) {
-      const rebuilt = name.startsWith(`${alias}_`) && /^[0-9a-f]{8}(_\d{17})?$/.test(name.slice(alias.length + 1));
-      if (!rebuilt || aliases.some((a) => a.collection_name === name)) continue;
-      const stamps = (await systemRecords(name)).map((r) => r.stamp);
-      if (stamps.some((s) => typeof s?.provider === 'string')) continue;
-      if (stamps.some((s) => s?.memory)) {
+      if (!name.startsWith(`${alias}_`) || aliases.some((a) => a.collection_name === name)) continue;
+      const rebuilt = /^[0-9a-f]{8}(_\d{17})?$/.test(name.slice(alias.length + 1));
+      if (rebuilt && (await systemRecords(name)).some((r) => r.stamp?.memory)) {
         out.write(`[reindex] removing ${name}, which nothing uses: an earlier version stored its whole provider setup there, which can hold API keys\n`);
         await client.deleteCollection(name);
-      } else {
-        unfinished.push(name);
+      } else if (rebuilt || name.startsWith(`${alias}${COPY}`)) {
+        unused.push(name);
       }
     }
-    if (unfinished.length > 0) {
+    if (unused.length > 0) {
       out.write(
-        `[reindex] left alone, because no reindex finished them and they may be yours: ${unfinished.join(', ')}. ` +
+        `[reindex] not used by the server, and left alone: ${unused.join(', ')}. They are from earlier reindexes, or yours. ` +
         'Look at what they hold, and delete them in Qdrant if you do not need them\n',
       );
     }
@@ -193,9 +196,10 @@ export function createCollections(client, out) {
     const moved = await movedTo(name);
     if (moved !== null && (kind === 'missing' || await fingerprint(name) !== expected)) {
       const { saved, sure } = moved;
-      const entries = kind === 'missing' ? 0 : await count(name);
       // Another run may have removed the original, after a server stored more in it.
-      if (await fingerprint(saved) !== expected || (entries > 0 && !sure)) await refuseInterrupted(name);
+      const complete = await fingerprint(saved) === expected;
+      const entries = kind === 'missing' ? 0 : await count(name); // last, for the delete below
+      if (!complete || (entries > 0 && !sure)) await refuseInterrupted(name);
       if (kind === 'missing') return saved;
       if (entries > 0) {
         throw new Refusal(

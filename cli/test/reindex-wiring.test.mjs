@@ -645,6 +645,42 @@ test('when the delete went through but its answer was lost, the message names th
   await assertMigrated(inst);
 });
 
+test('a rebuilt collection that lost its stamp is refused, and the way out in the message works', async () => {
+  const inst = await install();
+  failOnce((method, url, body) => url === '/collections/aliases' && body.includes('_set_aside'));
+  assert.equal((await reindex(inst)).code, 1);
+  const { target_collection: target } = JSON.parse(await readFile(inst.checkpoint, 'utf8'));
+  const stamp = (await points(target)).find((p) => p.payload.id === STAMP_ID);
+  await qdrant.call('POST', `/collections/${target}/points/delete?wait=true`, { points: [stamp.id] });
+  const copy = await savedCopy(inst);
+
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 1);
+  assert.match(out, /has no stamp.*run again without --resume/i);
+  const again = await reindex(inst);
+  assert.equal(again.code, 0, again.out);
+  // Both are full collections that nothing uses now.
+  for (const name of [target, copy]) assert.match(again.out, new RegExp(`left alone: .*${name}`));
+});
+
+test('an entry that a server stores in the empty collection of the gap while --resume looks at the copy is kept', async () => {
+  const inst = await install();
+  breakFirstAlias(stopped);
+  assert.equal((await reindex(inst)).code, 1);
+  await serverCreatesCollection(inst, 'all-minilm');
+  const copy = await savedCopy(inst);
+  let looks = 0;
+  // The last look at the copy before the empty collection would be removed.
+  qdrant.intercept = async (method, url) => {
+    if (url === `/collections/${copy}/points/scroll` && (looks += 1) === 2) await putPoint(inst.name, storedLater('all-minilm'));
+    return undefined;
+  };
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(looks >= 2, true, 'the copy was looked at');
+  assert.equal(code, 1, out);
+  assert.ok((await points(inst.name)).some((p) => p.id === LATER));
+});
+
 test('a run that does not look for a server says to keep it stopped, and what happens otherwise', async () => {
   const inst = await install();
   failOnce((method, url) => method === 'PUT' && /_before_reindex_\d+$/.test(url));
@@ -834,7 +870,7 @@ test('a collection that was in use is never deleted, even when its model comes r
   const { code, out } = await reindex(inst);
   assert.equal(code, 0, out);
   assert.ok((await collectionsOf(inst.name)).includes(first), 'kept');
-  assert.doesNotMatch(out, /left alone/, 'it was finished, so it is no leftover');
+  assert.match(out, new RegExp(`left alone: .*${first}`), 'and named');
   assertSamePoints(await points(first), held);
 });
 

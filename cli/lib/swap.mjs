@@ -85,9 +85,8 @@ export async function runPhase4Stamp({
  * Defensive resume read (Round-4 Adv-finding): the function reads the new
  * collection's stamp BEFORE swapping. If the stamp is missing — meaning
  * phase 4 either didn't run, ran partially, or was rolled back since the
- * checkpoint advanced — phase 5 throws with operator-actionable guidance to
- * `--resume from phase 4`. This narrows a corruption window that would
- * otherwise leave the alias pointing at an unstamped collection.
+ * checkpoint advanced — phase 5 refuses, and only a new run helps. Otherwise
+ * the alias would point at an unstamped collection.
  *
  * With `expectedCount` (the production path) it also refuses a collection which
  * does not hold exactly the entries that were rebuilt: the first swap on an install
@@ -126,14 +125,12 @@ export async function runPhase5Swap({
   state,
   checkpoint,
 }) {
-  // Defensive resume read — refuse if phase 4 didn't actually durabilize a
-  // stamp. The error message MUST match `/no stamp.*rerun --resume from
-  // phase 4/i` (test contract) so the CLI surface layer can recognize the
-  // failure and print actionable resume guidance.
+  // Refuse if phase 4 did not leave a stamp. The checkpoint says it did, so --resume would come back here.
   const targetStamp = await stamp.read({ collection: targetCollection });
   if (!targetStamp) {
     throw new Error(
-      `refusing alias swap: target collection ${targetCollection} has no stamp; rerun --resume from phase 4`,
+      `refusing alias swap: the rebuilt collection ${targetCollection} has no stamp. ${alias} is still in use. ` +
+      'Run again without --resume to rebuild from the start',
     );
   }
 
