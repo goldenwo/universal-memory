@@ -86,7 +86,9 @@ test('runReindex from a 1536 collection to text-embedding-3-large: the rebuilt c
     },
   });
   try {
-    await runReindex({ ...w.opts, env: process.env }).catch(() => {}); // the fake has no alias swap (phase 5)
+    // It stops where it writes the stamp (phase 4), a fault of its own for every model. The size is
+    // settled by then, and phase_completed below shows that nothing failed before.
+    await runReindex({ ...w.opts, env: process.env }).catch(() => {});
   } finally {
     network.restore();
   }
