@@ -275,6 +275,8 @@ const breakFirstAlias = (instead) => {
   let broken = false;
   qdrant.intercept = async (method, url, body) => {
     if (broken || method !== 'POST' || url !== '/collections/aliases') return undefined;
+    // Not the mark on the copy, which is set before the original goes.
+    if (JSON.parse(body).actions.some((a) => a.create_alias?.alias_name.endsWith('_set_aside'))) return undefined;
     broken = true;
     return instead(body);
   };
@@ -383,8 +385,8 @@ test('a write that lands while the old collection is being copied stops the run,
   assert.ok((await points(inst.name)).some((p) => p.id === LATER), 'the new point is still in use');
 });
 
-test('the copy a refused run left behind is not taken for an interrupted move, however much was stored since', async () => {
-  const inst = await install();
+for (const stamped of [true, false]) test(`the copy a refused run left behind is not taken for an interrupted move, however much was stored since${stamped ? '' : ' (an original that was never stamped)'}`, async () => {
+  const inst = await install({ stamped });
   let written = false;
   qdrant.intercept = async (method, url) => {
     if (written || method !== 'PUT' || !/_before_reindex_\d+\/points$/.test(url)) return undefined;
@@ -441,6 +443,7 @@ async function anotherRunStops(inst, { write, recreate } = {}) {
   const copy = `${inst.name}_before_reindex_20260102030405678`;
   await createCollection(copy, await sizeOf(inst.name));
   await qdrant.call('PUT', `/collections/${copy}/points?wait=true`, { points: await points(inst.name) });
+  await qdrant.call('POST', '/collections/aliases', { actions: [{ create_alias: { alias_name: `${inst.name}_set_aside`, collection_name: copy } }] });
   await qdrant.call('DELETE', `/collections/${inst.name}`);
   if (recreate) await serverCreatesCollection(inst, recreate);
   return copy;
@@ -510,20 +513,47 @@ for (const recreate of [undefined, 'nomic-embed-text']) {
   });
 }
 
-test('the stamp is copied first, so even a half-made copy tells which collection it is of', async () => {
+/** Stops a run right before it deletes the original. */
+const stopBeforeDelete = (inst) => failOnce((method, url) => method === 'DELETE' && url === `/collections/${inst.name}`);
+
+test('a resumed run does not take over a name that another run deleted, with a later fact only in that run\'s copy', async () => {
   const inst = await install();
-  const bodies = [];
-  qdrant.intercept = async (method, url, body) => {
-    if (method === 'PUT' && /_before_reindex_\d+\/points$/.test(url)) bodies.push(JSON.parse(body));
-    return undefined;
-  };
-  assert.equal((await reindex(inst)).code, 0);
-  assert.deepEqual(bodies[0].points.map((p) => p.payload.id), [STAMP_ID]);
+  stopBeforeDelete(inst);
+  assert.equal((await reindex(inst)).code, 1);
+  await putPoint(inst.name, storedLater('nomic-embed-text'));
+  breakFirstAlias(stopped);
+  const other = { ...inst, checkpoint: `${inst.checkpoint}.other` };
+  assert.equal((await reindex(other)).code, 1);
+  const copies = (await collectionsOf(inst.name)).filter((n) => n.includes('_before_reindex_'));
+  assert.equal(copies.length, 2);
+
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 1, 'it was built without the later fact');
+  assert.ok(out.includes(`create an alias ${inst.name} for ${copies[1]}`), out);
+
+  assert.equal((await reindex(other, { flags: ['--resume'] })).code, 0);
+  assert.ok((await points(inst.name)).some((p) => p.id === LATER));
+});
+
+test('the message names the copy of the run that stopped, not a fuller one left by a refused run', async () => {
+  const inst = await install();
+  stopBeforeDelete(inst);
+  assert.equal((await reindex(inst)).code, 1);
+  // A fact is forgotten, so the second run's copy holds less than the first one's.
+  const gone = inst.before.find((p) => p.payload.data === FACTS[0]);
+  await qdrant.call('POST', `/collections/${inst.name}/points/delete?wait=true`, { points: [gone.id] });
+  breakFirstAlias(stopped);
+  assert.equal((await reindex(inst)).code, 1);
+  const copies = (await collectionsOf(inst.name)).filter((n) => n.includes('_before_reindex_'));
+
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 1);
+  assert.ok(out.includes(`create an alias ${inst.name} for ${copies[1]}`), out);
 });
 
 test('a copy that a stopped run left half-made is named when --resume refuses', async () => {
   const inst = await install();
-  failOnce((method, url, body) => method === 'PUT' && /_before_reindex_\d+\/points$/.test(url) && !body.includes(STAMP_ID));
+  failOnce((method, url) => method === 'PUT' && /_before_reindex_\d+\/points$/.test(url));
   assert.equal((await reindex(inst)).code, 1);
   await putPoint(inst.name, storedLater('nomic-embed-text'));
   const { code, out } = await reindex(inst, { flags: ['--resume'] });
@@ -553,8 +583,8 @@ test('a write that lands during a later reindex stops it, with the alias where i
 test('an incomplete copy of the old collection stops the run, with that collection in place', async () => {
   const inst = await install();
   let dropped = false;
-  qdrant.intercept = async (method, url, body) => {
-    if (dropped || method !== 'PUT' || !/_before_reindex_\d+\/points$/.test(url) || body.includes(STAMP_ID)) return undefined;
+  qdrant.intercept = async (method, url) => {
+    if (dropped || method !== 'PUT' || !/_before_reindex_\d+\/points$/.test(url)) return undefined;
     dropped = true;
     return { status: 200, body: { result: { operation_id: 0, status: 'completed' }, status: 'ok', time: 0 } };
   };

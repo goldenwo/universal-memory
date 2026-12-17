@@ -3,11 +3,13 @@
 // The server reads one public name (QDRANT_COLLECTION, `memories` by default). On a standard
 // install that name is a collection the server created; after a reindex it is an alias for
 // `memories_<hash>_<time>`. Qdrant refuses an alias while a collection has the name and cannot rename a
-// collection, so the first move takes four steps: copy the old collection to another name, check
-// the copy, delete the original, create the alias. Between the last two the name answers to
-// nothing, for milliseconds and with the server stopped. Every entry is then in the copy and,
-// re-embedded, in the new collection; a run that dies there is finished with --resume. Every
-// later reindex moves the alias in one atomic request.
+// collection, so the first move copies the old collection to another name, checks the copy, marks it
+// with the alias `memories_set_aside`, deletes the original, and creates the alias (which removes the
+// mark in the same request). Between the last two the name answers to nothing, for milliseconds and
+// with the server stopped. Every entry is then in the copy and, re-embedded, in the new collection. A
+// run that dies there is finished with --resume; a new run sees the mark and refuses, because it would
+// start from nothing or from a collection that a server has created since. Every later reindex moves
+// the alias in one atomic request.
 //
 // Two rules keep entries safe. A collection that was ever in use is not deleted, except the
 // original in that first move, after its copy has been checked. And the entries in use must be
@@ -29,6 +31,9 @@ const ENTRIES = { must_not: SYSTEM };
 
 /** A refusal that already says everything; anything else gets the state of the move added. */
 class Refusal extends Error {}
+
+/** An alias for the copy that holds the entries of `alias`, there while nothing else leads to them. */
+const markOf = (alias) => `${alias}_set_aside`;
 
 const reasonOf = (err) => err?.data?.status?.error ?? err?.message ?? String(err);
 
@@ -119,77 +124,84 @@ export function createCollections(client, out) {
     await createLike(alias, target, size);
   }
 
-  /**
-   * Whether the collection `name` is not the one that was copied to `saved`, but another that a
-   * server created in the gap. A collection gets its stamp once and the copy has it too, so the
-   * time it was written tells. An original that no server ever stamped is told by its entries:
-   * it holds nearly all of its copy's.
-   */
-  async function isRecreated(name, saved) {
-    const [stamp] = await systemRecords(saved);
-    if (stamp) return (await systemRecords(name))[0]?.createdAt !== stamp.createdAt;
-    let entries = 0;
-    let present = 0;
-    for await (const points of batches(saved, { filter: ENTRIES, with_payload: false })) {
-      entries += points.length;
-      present += (await client.retrieve(name, { ids: points.map((p) => p.id), with_payload: false })).length;
-    }
-    return present * 2 < entries;
-  }
+  /** When the stamp of `name` was written. A collection gets it once, and a copy has the original's. */
+  const stampedAt = async (name) => (await systemRecords(name))[0]?.createdAt;
 
   /**
-   * Refuses when a first move of `alias` stopped in the gap: nothing has the name, or a collection
-   * that a server created since. Its entries are in a copy then, the fullest one if several runs
-   * made one, and a run that went on would leave them there.
+   * The copy that holds the entries of `alias`, when a first move removed the original and did not
+   * get to the alias; else null. The mark says which copy; it is set right before the delete, so
+   * the original can still be there, and a server may have created a new collection since.
    */
-  async function refuseInterrupted(alias) {
+  async function movedTo(alias) {
+    const mark = (await client.getAliases()).aliases.find((a) => a.alias_name === markOf(alias));
+    if (!mark) return null;
     const { kind } = await resolve(alias);
-    if (kind === 'alias') return;
-    let saved = null;
-    let most = 0;
-    for (const { name } of (await client.getCollections()).collections) {
-      if (!name.startsWith(`${alias}_before_reindex_`) || (kind === 'collection' && !await isRecreated(alias, name))) continue;
-      const entries = await count(name);
-      if (entries > most) [saved, most] = [name, entries];
+    if (kind === 'alias') return null;
+    if (kind === 'collection') {
+      const stamped = await stampedAt(alias);
+      if (stamped !== undefined && stamped === await stampedAt(mark.collection_name)) return null;
     }
+    return mark.collection_name;
+  }
+
+  /** Refuses when a first move of `alias` stopped in the gap: a run that went on would leave its entries behind. */
+  async function refuseInterrupted(alias) {
+    const saved = await movedTo(alias);
     if (saved === null) return;
-    const inTheWay = kind === 'collection' ? `delete the collection ${alias} (look first: it holds ${await count(alias)} entries stored since) and ` : '';
+    const recreated = (await resolve(alias)).kind === 'collection';
+    const inTheWay = recreated ? `delete the collection ${alias} (look first: it holds ${await count(alias)} entries stored since) and ` : '';
     throw new Refusal(
-      `an earlier reindex stopped partway: the ${most} entries of ${alias} are in ${saved}, and ${alias} ` +
-      `${kind === 'collection' ? 'is a new collection that was created since' : 'does not exist'}. ` +
+      `an earlier reindex stopped partway: the ${await count(saved)} entries of ${alias} are in ${saved}, and ${alias} ` +
+      `${recreated ? 'is a new collection that was created since' : 'does not exist'}. ` +
       'Run the same command in the same folder with --resume added to finish it. If that is refused or its checkpoint file is gone, ' +
       `put the old entries back in Qdrant: ${inTheWay}create an alias ${alias} for ${saved}. Then run reindex again without --resume`,
     );
   }
 
-  /** Copies the collection `name` to `savedAs`, checks the copy, then deletes `name`. */
+  /**
+   * Frees the name `name` for the alias: copies the collection to `savedAs`, checks the copy, marks
+   * it and deletes the collection. After a stop in the gap there is only the rest to do.
+   *
+   * @returns {Promise<string>} the copy that holds the old entries
+   */
   async function setAside(name, savedAs, expected, target) {
-    if (await exists(savedAs) && await fingerprint(savedAs) === expected && await isRecreated(name, savedAs)) {
+    const { kind } = await resolve(name);
+    const saved = await movedTo(name);
+    if (saved !== null && (kind === 'missing' || await fingerprint(name) !== expected)) {
+      // Another run may have removed the original, after a server stored more in it.
+      if (await fingerprint(saved) !== expected) await refuseInterrupted(name);
+      if (kind === 'missing') return saved;
       const entries = await count(name);
       if (entries > 0) {
         throw new Refusal(
-          `${name} was created again after its entries were saved in ${savedAs}, and ${entries} entries were written to it since. ` +
+          `${name} was created again after its entries were saved in ${saved}, and ${entries} entries were written to it since. ` +
           `Nothing was changed. If you do not need those, delete the collection ${name} in Qdrant and run again with --resume`,
         );
       }
-    } else {
-      const begun = await exists(savedAs);
-      await requireUnchanged(name, expected, begun ? [savedAs, target] : [target]);
-      if (!begun) await createLike(name, savedAs);
-      // The stamp first: isRecreated needs it, also in a copy that was never finished.
-      for (const filter of [{ should: SYSTEM }, ENTRIES]) {
-        for await (const points of batches(name, { filter, with_vector: true })) {
-          await client.upsert(savedAs, { wait: true, points: points.map(({ id, vector, payload }) => ({ id, vector, payload })) });
-        }
-      }
-      if (await fingerprint(savedAs) !== expected) {
-        await requireUnchanged(name, expected, [savedAs, target]);
-        throw new Error(`${savedAs} is not a true copy of ${name}`);
-      }
-      // Again, right before the delete: the copying took time.
-      await requireUnchanged(name, expected, [savedAs, target]);
+      await client.deleteCollection(name);
+      return saved;
     }
+    if (kind === 'missing') {
+      throw new Refusal(`${name} no longer exists in Qdrant, and no reindex removed it. The rebuilt entries are in ${target}`);
+    }
+    const begun = await exists(savedAs);
+    await requireUnchanged(name, expected, begun ? [savedAs, target] : [target]);
+    if (!begun) await createLike(name, savedAs);
+    for await (const points of batches(name, { with_vector: true })) {
+      await client.upsert(savedAs, { wait: true, points: points.map(({ id, vector, payload }) => ({ id, vector, payload })) });
+    }
+    // Again, now and right before the delete: the copying took time.
+    await requireUnchanged(name, expected, [savedAs, target]);
+    if (await fingerprint(savedAs) !== expected) throw new Error(`${savedAs} is not a true copy of ${name}`);
+    await client.updateCollectionAliases({
+      actions: [
+        { delete_alias: { alias_name: markOf(name) } },
+        { create_alias: { alias_name: markOf(name), collection_name: savedAs } },
+      ],
+    });
+    await requireUnchanged(name, expected, [savedAs, target]);
     await client.deleteCollection(name);
+    return savedAs;
   }
 
   /**
@@ -220,19 +232,12 @@ export function createCollections(client, out) {
       let oldEntries = now.collection ?? savedAs;
       try {
         if (now.kind === 'alias') await requireUnchanged(alias, expected, [collection]);
-        // Nothing has the name: this run's own doing, or another's, which may have read more entries.
-        if (now.kind === 'missing' && !(await exists(savedAs) && await fingerprint(savedAs) === expected)) {
-          await refuseInterrupted(alias);
-          throw new Refusal(`${alias} no longer exists in Qdrant, and this reindex did not remove it. The rebuilt entries are in ${collection}`);
-        }
-        if (now.kind === 'collection') {
-          await setAside(alias, savedAs, expected, collection);
-          oldEntries = savedAs;
-        }
+        else oldEntries = await setAside(alias, savedAs, expected, collection);
         await client.updateCollectionAliases({
           actions: [
             { delete_alias: { alias_name: alias } },
             { create_alias: { alias_name: alias, collection_name: collection } },
+            { delete_alias: { alias_name: markOf(alias) } },
           ],
         });
       } catch (err) {
