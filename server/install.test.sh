@@ -3299,6 +3299,10 @@ for case in \
   "0.0.0.0|http://host.docker.internal:11434|yes" \
   "0.0.0.0:11500|http://host.docker.internal:11500|yes" \
   "http://host.docker.internal:11434|http://host.docker.internal:11434|yes" \
+  ":11500|http://host.docker.internal:11500|yes" \
+  "::1|http://host.docker.internal:11434|yes" \
+  "::|http://host.docker.internal:11434|yes" \
+  "[::]:11500|http://host.docker.internal:11500|yes" \
   "gpu-box|http://gpu-box:11434|no" \
   "http://gpu-box:11434|http://gpu-box:11434|no" \
   "https://ollama.example.com|https://ollama.example.com|no" \

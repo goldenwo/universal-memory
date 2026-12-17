@@ -1397,6 +1397,7 @@ _um_keep_from_env_file "${_UM_PROVIDER_VARS[@]}"
 # host instead, because localhost in there is the container.
 _um_ollama_for_container() {
 	local _u="${1%/}"
+	case "$_u" in ::|::1) _u="[$_u]" ;; :*) _u="localhost$_u" ;; esac
 	case "$_u" in
 		*://*) ;;
 		*) [[ "$_u" =~ :[0-9]+$ ]] || _u="$_u:11434"
