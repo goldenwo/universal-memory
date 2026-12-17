@@ -36,6 +36,11 @@ const DIM_PROBE_TEXT = '_um_dim_probe';
 // stub memory clients didn't surface the contract violation.
 const SYSTEM_USER_ID = '_um_system';
 
+// Only a stamp's own fields are read or stored. The reindex CLI once passed the wrong object to
+// writeStamp and the whole mem0 config, provider API keys included, went into the Qdrant payload.
+const STAMP_FIELDS = ['provider', 'model', 'dim', 'schema_version'];
+const ownFields = (stamp) => Object.fromEntries(STAMP_FIELDS.filter((k) => stamp?.[k] !== undefined).map((k) => [k, stamp[k]]));
+
 export async function readStamp({ memory, collection } = {}, { getAll = umGetAll } = {}) {
   // #231: mem0 3.x getAll requires snake_case entity filters that can never
   // match UM's camelCase payloads (the stamp was written natively by umAdd),
@@ -50,7 +55,7 @@ export async function readStamp({ memory, collection } = {}, { getAll = umGetAll
   const list = Array.isArray(items) ? items : (items?.results ?? []);
   for (const item of list) {
     if (item?.metadata?.id === STAMP_ID) {
-      return item.metadata.stamp ?? null;
+      return item.metadata.stamp ? ownFields(item.metadata.stamp) : null;
     }
   }
   return null;
@@ -60,9 +65,8 @@ export async function writeStamp({ memory, collection, stamp, _qdrantClient, _em
   if (!memory?.config?.vectorStore?.config?.collectionName) {
     throw new Error('writeStamp: memory.config.vectorStore.config required');
   }
-  // Only a stamp's own fields are stored. The reindex CLI once passed the wrong object here and
-  // the whole mem0 config, provider API keys included, went into the Qdrant payload.
-  const { provider, model, dim, schema_version } = stamp ?? {};
+  const own = ownFields(stamp);
+  const { provider, model, dim } = own;
   if (typeof provider !== 'string' || typeof model !== 'string' || !Number.isInteger(dim)) {
     throw new Error('writeStamp: stamp must be { provider, model, dim }');
   }
@@ -70,7 +74,7 @@ export async function writeStamp({ memory, collection, stamp, _qdrantClient, _em
     memory,
     text: STAMP_TEXT,
     userId: SYSTEM_USER_ID,
-    metadata: { id: STAMP_ID, collection, stamp: { provider, model, dim, schema_version } },
+    metadata: { id: STAMP_ID, collection, stamp: own },
     infer: false,
     _qdrantClient,
     _embedProviderOverride,

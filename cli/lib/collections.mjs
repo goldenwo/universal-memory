@@ -34,6 +34,7 @@ class Refusal extends Error {}
 
 /** An alias for the copy that holds the entries of `alias`, there while nothing else leads to them. */
 const markOf = (alias) => `${alias}_set_aside`;
+const COPY = '_before_reindex_';
 
 const reasonOf = (err) => err?.data?.status?.error ?? err?.message ?? String(err);
 
@@ -130,24 +131,35 @@ export function createCollections(client, out) {
   /**
    * The copy that holds the entries of `alias`, when a first move removed the original and did not
    * get to the alias; else null. The mark says which copy; it is set right before the delete, so
-   * the original can still be there, and a server may have created a new collection since.
+   * the original can still be there, and a server may have created a new collection since. Only the
+   * two stamps tell these apart: without both, `sure` is false.
+   *
+   * @returns {Promise<{ saved: string, sure: boolean }|null>}
    */
   async function movedTo(alias) {
-    const mark = (await client.getAliases()).aliases.find((a) => a.alias_name === markOf(alias));
-    if (!mark) return null;
+    const saved = (await client.getAliases()).aliases.find((a) => a.alias_name === markOf(alias))?.collection_name;
+    if (!saved?.startsWith(`${alias}${COPY}`)) return null;
     const { kind } = await resolve(alias);
     if (kind === 'alias') return null;
-    if (kind === 'collection') {
-      const stamped = await stampedAt(alias);
-      if (stamped !== undefined && stamped === await stampedAt(mark.collection_name)) return null;
-    }
-    return mark.collection_name;
+    if (kind === 'missing') return { saved, sure: true };
+    const [now, then] = [await stampedAt(alias), await stampedAt(saved)];
+    if (now === undefined || then === undefined) return { saved, sure: false };
+    return now === then ? null : { saved, sure: true };
   }
 
   /** Refuses when a first move of `alias` stopped in the gap: a run that went on would leave its entries behind. */
   async function refuseInterrupted(alias) {
-    const saved = await movedTo(alias);
-    if (saved === null) return;
+    const moved = await movedTo(alias);
+    if (moved === null) return;
+    const { saved, sure } = moved;
+    if (!sure) {
+      throw new Refusal(
+        `an earlier reindex stopped partway. It copied ${alias} to ${saved} (${await count(saved)} entries), and ${alias} now holds ` +
+        `${await count(alias)}: it can be the original, or a new collection that a server created since. Nothing was changed. ` +
+        `If ${alias} has your entries, delete the alias ${markOf(alias)} in Qdrant and run reindex again without --resume. ` +
+        `If it does not, keep ${saved}: it is the only place that has them`,
+      );
+    }
     const recreated = (await resolve(alias)).kind === 'collection';
     const inTheWay = recreated ? `delete the collection ${alias} (look first: it holds ${await count(alias)} entries stored since) and ` : '';
     throw new Refusal(
@@ -166,12 +178,13 @@ export function createCollections(client, out) {
    */
   async function setAside(name, savedAs, expected, target) {
     const { kind } = await resolve(name);
-    const saved = await movedTo(name);
-    if (saved !== null && (kind === 'missing' || await fingerprint(name) !== expected)) {
+    const moved = await movedTo(name);
+    if (moved !== null && (kind === 'missing' || await fingerprint(name) !== expected)) {
+      const { saved, sure } = moved;
+      const entries = kind === 'missing' ? 0 : await count(name);
       // Another run may have removed the original, after a server stored more in it.
-      if (await fingerprint(saved) !== expected) await refuseInterrupted(name);
+      if (await fingerprint(saved) !== expected || (entries > 0 && !sure)) await refuseInterrupted(name);
       if (kind === 'missing') return saved;
-      const entries = await count(name);
       if (entries > 0) {
         throw new Refusal(
           `${name} was created again after its entries were saved in ${saved}, and ${entries} entries were written to it since. ` +

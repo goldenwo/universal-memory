@@ -1224,6 +1224,12 @@ export async function runReindex(opts) {
   return { exitCode: 0 };
 }
 
+/** `text` with every provider API key blanked out: a provider or a proxy can repeat it in an error. */
+function withoutKeys(text, env) {
+  const keys = Object.entries(env).filter(([name, value]) => name.endsWith('_API_KEY') && value).map(([, value]) => value);
+  return keys.reduce((t, key) => t.replaceAll(key, '[API key]'), text);
+}
+
 /**
  * CLI entry. Parses argv via node:util parseArgs; calls runReindex; maps
  * outcome to an exit code. Importable as a function for testing.
@@ -1317,11 +1323,11 @@ Exit codes:
     );
     return result.exitCode;
   } catch (err) {
-    process.stderr.write(`[reindex] FATAL: ${err.message}\n`);
+    process.stderr.write(withoutKeys(`[reindex] FATAL: ${err.message}\n`, env));
     if (err instanceof ProviderError && err.message && /resume/i.test(err.message)) {
       // ProviderError already includes the resume hint in its message.
     } else if (err.stack) {
-      process.stderr.write(err.stack + '\n');
+      process.stderr.write(withoutKeys(err.stack + '\n', env));
     }
     return 1;
   }

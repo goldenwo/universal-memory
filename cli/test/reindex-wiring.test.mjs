@@ -12,6 +12,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -127,6 +128,7 @@ async function reindex(inst, { model = 'all-minilm', flags = [], env = {} } = {}
 async function assertMigrated(inst, { model = 'all-minilm', facts = FACTS } = {}) {
   const target = await aliasTarget(inst.name);
   assert.ok(target, 'the public name is an alias now');
+  assert.equal(await aliasTarget(`${inst.name}_set_aside`), undefined, 'the mark on the copy is gone');
   assert.equal(await sizeOf(inst.name), MODELS[model]);
   const now = await points(inst.name);
   assert.deepEqual(stampsIn(now), [{ provider: 'ollama', model, dim: MODELS[model] }], 'one stamp, holding the model and nothing else');
@@ -560,6 +562,108 @@ test('a copy that a stopped run left half-made is named when --resume refuses', 
   assert.equal(code, 1);
   assert.match(out, /changed.*server/s);
   assert.ok(out.includes(await savedCopy(inst)), out);
+});
+
+test('an original without a stamp that a stopped run has marked: no message says to delete it, and the way out works', async () => {
+  const inst = await install({ stamped: false });
+  stopBeforeDelete(inst);
+  assert.equal((await reindex(inst)).code, 1);
+  await putPoint(inst.name, storedLater('nomic-embed-text'));
+  for (const flags of [['--resume'], []]) {
+    const { code, out } = await reindex(inst, { flags });
+    assert.equal(code, 1);
+    assert.doesNotMatch(out, /delete the collection/, 'it holds the only copy of the later fact');
+    assert.match(out, new RegExp(`delete the alias ${inst.name}_set_aside`));
+  }
+  await qdrant.call('POST', '/collections/aliases', { actions: [{ delete_alias: { alias_name: `${inst.name}_set_aside` } }] });
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  assert.ok((await points(inst.name)).some((p) => p.id === LATER));
+});
+
+test('an alias of the same name as the mark that points somewhere else is not taken for one', async () => {
+  const inst = await install();
+  const mine = `${inst.name}_mybackup`;
+  await createCollection(mine, 4);
+  await qdrant.call('POST', '/collections/aliases', { actions: [{ create_alias: { alias_name: `${inst.name}_set_aside`, collection_name: mine } }] });
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  assert.ok((await collectionsOf(inst.name)).includes(mine));
+});
+
+test('a provider that repeats the key in its answer does not get it printed', async () => {
+  const inst = await install();
+  const echo = http.createServer((req, res) => {
+    res.writeHead(401, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: `Bad key: ${req.headers.authorization}` } }));
+  });
+  await new Promise((r) => echo.listen(0, '127.0.0.1', r));
+  try {
+    const { code, out } = await reindex(inst, {
+      model: 'text-embedding-3-small',
+      env: { UM_EMBEDDING_PROVIDER: 'openai', OPENAI_API_KEY: KEY, OPENAI_BASE_URL: `http://127.0.0.1:${echo.address().port}/v1` },
+    });
+    assert.equal(code, 1);
+    assert.match(out, /FATAL: .*Bad key/);
+    assert.equal(out.includes(KEY), false, out);
+  } finally {
+    echo.close();
+  }
+});
+
+test('a damaged stamp on the collection in use does not carry the key into the checkpoint', async () => {
+  const inst = await install();
+  const stamp = inst.before.find((p) => p.payload.id === STAMP_ID);
+  await putPoint(inst.name, { ...stamp, payload: { ...stamp.payload, stamp: { memory: { config: { embedder: { config: { apiKey: KEY } } } } } } });
+  const { code, out } = await reindex(inst, { flags: ['--dry-run'] });
+  assert.equal(code, 0, out);
+  assert.equal((out + await readFile(inst.checkpoint, 'utf8')).includes(KEY), false);
+});
+
+test('a write that lands after the copy was checked still stops the run, with the original in place', async () => {
+  const inst = await install();
+  actOnce((method, url, body) => url === '/collections/aliases' && body.includes('_set_aside'), () => putPoint(inst.name, storedLater('nomic-embed-text')));
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 1);
+  assert.match(out, /changed.*server/s);
+  assert.ok((await points(inst.name)).some((p) => p.id === LATER));
+  // The mark is on the copy by now, and the original is still there: the next run is not misled.
+  const again = await reindex(inst);
+  assert.equal(again.code, 0, again.out);
+  assert.ok((await points(inst.name)).some((p) => p.id === LATER));
+});
+
+test('--resume that must refuse does so before it copies anything', async () => {
+  const inst = await install();
+  failOnce((method, url) => method === 'PUT' && /_before_reindex_\d+$/.test(url));
+  assert.equal((await reindex(inst)).code, 1);
+  await putPoint(inst.name, storedLater('nomic-embed-text'));
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 1);
+  assert.match(out, /changed.*server/s);
+  assert.equal(await savedCopy(inst), undefined, 'no copy is left behind for nothing');
+});
+
+test('a name that disappeared without any reindex is not taken over', async () => {
+  const inst = await install();
+  failOnce((method, url) => method === 'PUT' && /_before_reindex_\d+$/.test(url));
+  assert.equal((await reindex(inst)).code, 1);
+  await qdrant.call('DELETE', `/collections/${inst.name}`);
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 1);
+  assert.match(out, /no longer exists.*rebuilt entries are in/s);
+  assert.equal(await aliasTarget(inst.name), undefined);
+});
+
+test('the collection in use is never cleaned up as a leftover, even without its stamp', async () => {
+  const inst = await install();
+  assert.equal((await reindex(inst)).code, 0);
+  const live = await aliasTarget(inst.name);
+  const stamp = (await points(live)).find((p) => p.payload.id === STAMP_ID);
+  await qdrant.call('POST', `/collections/${live}/points/delete?wait=true`, { points: [stamp.id] });
+  const { code, out } = await reindex(inst, { model: 'mxbai-embed-large' });
+  assert.equal(code, 0, out);
+  assert.equal((await points(live)).length, 4);
 });
 
 test('a write that lands during a later reindex stops it, with the alias where it was', async () => {

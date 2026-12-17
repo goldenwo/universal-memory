@@ -22,6 +22,10 @@ const enumerating = (items) => ({ getAll: async () => items });
 test('readStamp returns null when no stamp doc exists', async () => {
   assert.equal(await readStamp({ memory: stubMemory() }, enumerating([])), null);
 });
+test('readStamp returns only a stamp\'s own fields: a damaged one can hold provider keys', async () => {
+  const items = [{ metadata: { id: '_um_embedding_stamp', stamp: { memory: { config: { apiKey: 'your-api-key' } }, provider: 'google' } } }];
+  assert.deepEqual(await readStamp({ memory: stubMemory() }, enumerating(items)), { provider: 'google' });
+});
 test('readStamp returns stamp when present', async () => {
   const items = [{ metadata: { id: '_um_embedding_stamp', stamp: { provider: 'openai', model: 'text-embedding-3-small', dim: 1536, schema_version: 1 } } }];
   const s = await readStamp({ memory: stubMemory() }, enumerating(items));
