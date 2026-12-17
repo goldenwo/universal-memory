@@ -20,6 +20,7 @@
 import { providers, getProvider, supportingProviders } from './provider/registry.mjs';
 import { computeCost, isVectorSize, listedVectorSize } from './pricing.mjs';
 import { PROVIDER_METRICS, NOOP_METRICS, PROVIDER_METRICS_ADAPTER, SURFACES } from './metrics.mjs';
+import { ProviderError } from './provider/errors.mjs';
 
 export const EMBEDDING_BACKENDS = Object.fromEntries(
   Object.entries(providers).filter(([_, p]) => p.supports.embeddings),
@@ -73,6 +74,51 @@ export { isVectorSize };
  * @returns {Promise<{vector: number[], tokensIn: number, tokensOut: number, costUsd: number}>}
  */
 export async function embed(text, ctx = {}) {
+  const { raw, ...rest } = await callProvider(ctx, (provider, opts) => provider.embed(text, opts));
+  return { vector: raw.vector ?? raw.embedding, ...rest };
+}
+
+/**
+ * Embed several texts in one request, with the metrics of one. At most what embedBatchOf()
+ * says for the same `ctx`; a single text is the same call as embed().
+ *
+ * @param {string[]} texts
+ * @param {object} ctx - as for embed()
+ * @returns {Promise<{vectors: number[][], tokensIn: number, tokensOut: number, costUsd: number}>}
+ *   `vectors[i]` is the vector of `texts[i]`
+ */
+export async function embedMany(texts, ctx = {}) {
+  if (texts.length === 1) {
+    const { vector, ...rest } = await embed(texts[0], ctx);
+    return { vectors: [vector], ...rest };
+  }
+  const { raw, ...rest } = await callProvider(ctx, (provider, opts) => provider.embedMany(texts, opts));
+  const { vectors } = raw;
+  // A vector stored with another text's payload would never be noticed.
+  if (vectors?.length !== texts.length || !texts.every((_, i) => Array.isArray(vectors[i]) && vectors[i].length > 0)) {
+    throw new ProviderError({
+      class: 'PROVIDER_UPSTREAM',
+      provider: rest.provider,
+      status: 500,
+      message: `${rest.provider} did not return one vector for each of the ${texts.length} texts in the request`,
+      retryable: false,
+    });
+  }
+  return { vectors, ...rest };
+}
+
+/**
+ * The most that one embedMany() request may hold: a number of texts, and of bytes over all of
+ * them (a single text may be longer). One text for a provider without embedMany().
+ *
+ * @param {object} [ctx] - `provider` and `_providerOverride`, as for embed()
+ * @returns {{ texts: number, bytes: number }}
+ */
+export function embedBatchOf(ctx = {}) {
+  return providerOf(ctx).provider.embedBatch ?? { texts: 1, bytes: Infinity };
+}
+
+function providerOf(ctx) {
   const providerName = ctx.provider ?? process.env.UM_EMBEDDING_PROVIDER ?? 'openai';
   const provider = ctx._providerOverride ?? getProvider(providerName);
   const supportsEmbeddings = ctx._providerOverride
@@ -81,6 +127,12 @@ export async function embed(text, ctx = {}) {
   if (!supportsEmbeddings) {
     throw new Error(`${providerName} does not support embeddings; valid: ${supportingProviders('embeddings').join(', ')}`);
   }
+  return { providerName, provider };
+}
+
+/** Runs `call(provider, opts)` for the provider and model of `ctx`, with the um_provider_* metrics. */
+async function callProvider(ctx, call) {
+  const { providerName, provider } = providerOf(ctx);
   // `||`: a blank variable means the default here as it does in embedderConfig and the boot guard.
   const model = ctx.model ?? (process.env.UM_EMBEDDING_MODEL || provider.defaults?.embeddingModel);
 
@@ -100,7 +152,7 @@ export async function embed(text, ctx = {}) {
 
   let raw;
   try {
-    raw = await provider.embed(text, { ...ctx, model });
+    raw = await call(provider, { ...ctx, model });
   } catch (err) {
     metrics.counter(
       PROVIDER_METRICS.ERRORS_TOTAL,
@@ -113,7 +165,6 @@ export async function embed(text, ctx = {}) {
 
   const tokensIn = raw.usage?.tokensIn ?? raw.tokensIn ?? 0;
   const tokensOut = raw.usage?.tokensOut ?? raw.tokensOut ?? 0;
-  const vector = raw.vector ?? raw.embedding;
   const costUsd = providerName === 'ollama' ? 0 : computeCost(providerName, model, tokensIn, tokensOut);
 
   metrics.counter(PROVIDER_METRICS.TOKENS_TOTAL, { ...labels, direction: 'in' }, tokensIn);
@@ -121,5 +172,5 @@ export async function embed(text, ctx = {}) {
   metrics.counter(PROVIDER_METRICS.COST_USD_TOTAL, labels, costUsd);
   metrics.histogram(PROVIDER_METRICS.REQUEST_DURATION_SECONDS, labels, elapsedSec);
 
-  return { vector, tokensIn, tokensOut, costUsd, provider: providerName, model };
+  return { raw, tokensIn, tokensOut, costUsd, provider: providerName, model };
 }

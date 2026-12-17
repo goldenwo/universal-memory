@@ -6,7 +6,9 @@ import { runPhase2Snapshot, runPhase3Rebuild, installSigintHandler } from '../re
 import { parseFrontmatter } from '../../server/lib/frontmatter.mjs';
 import { indexRecord } from '../../server/lib/index-record.mjs';
 import { ProviderError } from '../../server/lib/provider/errors.mjs';
+import { umAdd } from '../../server/lib/add.mjs';
 import { tempDir } from '../../server/test/helpers/tmpdir.mjs';
+import { vectorFor } from './helpers/backends.mjs';
 
 // T21: rebuildOne now calls umAdd instead of newMemory.add, so newMemory must
 // carry config.vectorStore.config.collectionName. Inject _qdrantClient and
@@ -407,4 +409,252 @@ test('#362 Phase 3 skips a snapshot path the rule refuses (a pre-#362 checkpoint
   assert.deepEqual(state.processed_ids, ['captures/p/raw/2026-10-09.md', 'sessions/p/s1.md'], 'the skipped path is not retried on resume');
   assert.equal(state.phase_completed, 3);
   assert.match(lines.join(''), /skipped captures\/p\/raw\/2026-10-09\.md: missing_fields/);
+});
+
+// ---------- several entries in one request ----------
+
+const rateLimited = () => new ProviderError({ class: 'PROVIDER_RATELIMIT', provider: 'p', status: 429, message: 'slow down', retryable: true });
+const refused = () => new ProviderError({ class: 'PROVIDER_CONFIG', provider: 'p', status: 400, message: 'this text is too long', retryable: false });
+
+/** A provider that takes several texts in a request. `before(texts, n)` can throw on the nth request. */
+function batchProvider({ texts = 3, bytes = 10_000, before = () => {} } = {}) {
+  const requests = [];
+  const answer = async (list) => {
+    requests.push(list);
+    await before(list, requests.length);
+    return list.map((t) => vectorFor(t, 32));
+  };
+  return {
+    requests,
+    supports: { embeddings: true },
+    embedBatch: { texts, bytes },
+    embed: async (text) => ({ vector: (await answer([text]))[0], usage: {} }),
+    embedMany: async (list) => ({ vectors: await answer(list), usage: {} }),
+  };
+}
+
+/** Qdrant as phase 3 sees it. `before(points, n)` can throw on the nth write. */
+function store({ before = () => {} } = {}) {
+  const points = new Map();
+  const writes = [];
+  return {
+    points,
+    writes,
+    upsert: async (_collection, { points: list }) => {
+      writes.push(list.map((p) => p.id));
+      before(list, writes.length);
+      for (const p of list) points.set(p.id, p);
+    },
+  };
+}
+
+const factPayload = (id) => ({ data: `what ${id} says`, surfaces: ['mcp'], dedupCount: 3, createdAt: '2026-01-02T00:00:00.000Z' });
+const batchVault = { read: async (p) => vaultDoc(p), readFact: async (id) => ({ id, payload: factPayload(id) }) };
+const freshState = (fact_ids, vault_paths = []) => ({ schema_version: 1, snapshot: { vault_paths, fact_ids }, processed_ids: [] });
+const rebuild = (state, { provider, qdrant = store(), saved = [], ...rest }) => runPhase3Rebuild({
+  newMemory: makeMemory(), state, vault: batchVault, out: { write: () => {} }, retryBaseMs: 0,
+  checkpoint: { write: async (s) => { saved.push(structuredClone(s)); } },
+  _qdrantClient: qdrant, _embedProviderOverride: provider, ...rest,
+});
+
+test('Phase 3 embeds several entries in one request and writes them in one upsert, each with the vector of its own text', async () => {
+  const provider = batchProvider({ texts: 3 });
+  const qdrant = store();
+  const state = freshState(['f1', 'f2', 'f3'], ['a.md', 'b.md']);
+  const result = await rebuild(state, { provider, qdrant });
+  assert.deepEqual(provider.requests.map((r) => r.length), [3, 2]);
+  assert.deepEqual(qdrant.writes.map((w) => w.length), [3, 2]);
+  const stored = [...qdrant.points.values()];
+  for (const p of stored) assert.deepEqual(p.vector, vectorFor(p.payload.data, 32), p.payload.data);
+  for (const id of ['f1', 'f2', 'f3']) assert.deepEqual(qdrant.points.get(id).payload, factPayload(id), 'a fact keeps its id and payload');
+  assert.deepEqual(stored.map((p) => p.payload.id).filter(Boolean), ['a', 'b']);
+  assert.deepEqual(state.processed_ids, ['a.md', 'b.md', 'f1', 'f2', 'f3']);
+  assert.deepEqual(result, { processed: 5, skipped: 0 });
+});
+
+test('Phase 3 writes a vault doc from a batch with the payload umAdd gives it', async () => {
+  const qdrant = store();
+  await rebuild(freshState([], ['a.md', 'b.md']), { provider: batchProvider(), qdrant });
+  const direct = store();
+  const { text, metadata } = indexRecord(vaultDoc('a.md'));
+  await umAdd({
+    memory: makeMemory(), text, metadata, userId: 'test-user', infer: false, _systemMigration: true,
+    _qdrantClient: direct, _embedProviderOverride: makeEmbed(),
+  });
+  const bare = ({ payload: { createdAt, ...rest } }) => ({ ...rest, createdAt: typeof createdAt });
+  assert.deepEqual(bare([...qdrant.points.values()][0]), bare([...direct.points.values()][0]));
+});
+
+test('Phase 3 keeps a request within the texts and the bytes the provider states; a longer text goes alone', async () => {
+  const long = 'é'.repeat(60); // 120 bytes
+  const vault = { readFact: async (id) => ({ id, payload: { data: id.startsWith('long') ? long : 'x'.repeat(40) } }) };
+  const provider = batchProvider({ texts: 3, bytes: 100 });
+  await rebuild(freshState(['s1', 's2', 's3', 'long1', 's4']), { provider, vault });
+  assert.deepEqual(provider.requests.map((r) => r.map((t) => Buffer.byteLength(t))), [[40, 40], [40], [120], [40]]);
+  const many = batchProvider({ texts: 3 });
+  await rebuild(freshState(['1', '2', '3', '4', '5', '6', '7']), { provider: many });
+  assert.deepEqual(many.requests.map((r) => r.length), [3, 3, 1]);
+});
+
+test('Phase 3 sends a batch again after a rate limit, in halves, and writes every entry once', async () => {
+  const provider = batchProvider({ texts: 4, before: (_texts, n) => { if (n === 1) throw rateLimited(); } });
+  const qdrant = store();
+  const state = freshState(['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8']);
+  await rebuild(state, { provider, qdrant });
+  assert.deepEqual(provider.requests.map((r) => r.length), [4, 2, 2, 4], 'the batch after it is whole again');
+  assert.deepEqual(qdrant.writes.flat(), ['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8']);
+  assert.equal(state.phase_completed, 3);
+});
+
+// Waiting does not help a request that is larger than the account may send in a minute, and
+// every --resume would build the same one again.
+test('Phase 3 gets past an allowance that is smaller than one batch', async () => {
+  const provider = batchProvider({ texts: 100, before: (texts) => { if (texts.length > 3) throw rateLimited(); } });
+  const ids = Array.from({ length: 100 }, (_, i) => `f${i}`);
+  const qdrant = store();
+  const state = freshState(ids);
+  await rebuild(state, { provider, qdrant });
+  assert.equal(state.phase_completed, 3);
+  assert.deepEqual(qdrant.writes.flat(), ids);
+});
+
+test('Phase 3 gives every batch its own retries', async () => {
+  // Each batch is refused twice: four refusals in all, with only two retries allowed for one batch.
+  const provider = batchProvider({ texts: 2, before: (_texts, n) => { if (n % 3 !== 0) throw rateLimited(); } });
+  const state = freshState(['f1', 'f2', 'f3', 'f4']);
+  await rebuild(state, { provider, maxRetries: 2 });
+  assert.equal(state.phase_completed, 3);
+});
+
+// Several entries in a request use up a per-minute allowance far sooner than one at a time did.
+test('Phase 3 waits out a rate limit counted per minute, and says that it waits', async () => {
+  const waits = [];
+  const lines = [];
+  const provider = batchProvider({ before: () => { throw rateLimited(); } });
+  await assert.rejects(
+    () => rebuild(freshState(['f1', 'f2']), {
+      provider, retryBaseMs: undefined, _sleep: async (ms) => { waits.push(ms); }, out: { write: (s) => lines.push(s) },
+    }),
+    (err) => err.class === 'PROVIDER_RATELIMIT' && /--resume/.test(err.message) && /slow down/.test(err.message),
+  );
+  assert.ok(waits.reduce((a, b) => a + b, 0) >= 60_000, `${waits} ms`);
+  assert.match(lines[0], /rate limit.*waiting 1 s.*slow down/, 'with what the provider says: it can be an empty account');
+});
+
+test('Phase 3 does not print a key that the provider repeats in a rate limit', async (t) => {
+  process.env.SOME_API_KEY = 'your-key-must-not-be-printed';
+  t.after(() => { delete process.env.SOME_API_KEY; });
+  const lines = [];
+  const provider = batchProvider({ before: (_texts, n) => {
+    if (n === 1) throw new ProviderError({ class: 'PROVIDER_RATELIMIT', provider: 'p', status: 429, message: `no credit for ${process.env.SOME_API_KEY}`, retryable: true });
+  } });
+  await rebuild(freshState(['f1']), { provider, out: { write: (s) => lines.push(s) } });
+  assert.match(lines.join(''), /no credit for \[API key\]/);
+});
+
+test('Phase 3 stops on Ctrl-C while it waits for a rate limit', async () => {
+  const controller = new AbortController();
+  const provider = batchProvider({ texts: 2, before: (_texts, n) => {
+    if (n < 2) return;
+    setTimeout(() => controller.abort(), 20);
+    throw rateLimited();
+  } });
+  const saved = [];
+  const started = performance.now();
+  const result = await rebuild(freshState(['f1', 'f2', 'f3', 'f4']), { provider, saved, retryBaseMs: 30_000, abortSignal: controller.signal });
+  assert.ok(performance.now() - started < 10_000, 'the rest of the wait is cut short');
+  assert.deepEqual(result, { processed: 2, cancelled: true });
+  assert.deepEqual(saved.at(-1).processed_ids, ['f1', 'f2']);
+  assert.notEqual(saved.at(-1).phase_completed, 3);
+});
+
+test('Phase 3 finishes the batch in hand on Ctrl-C, then stops', async () => {
+  const controller = new AbortController();
+  const provider = batchProvider({ before: () => controller.abort() });
+  const qdrant = store();
+  const saved = [];
+  const result = await rebuild(freshState(['f1', 'f2', 'f3', 'f4']), { provider, qdrant, saved, abortSignal: controller.signal });
+  assert.deepEqual(result, { processed: 3, cancelled: true });
+  assert.deepEqual(qdrant.writes, [['f1', 'f2', 'f3']]);
+  assert.deepEqual(saved.at(-1).processed_ids, ['f1', 'f2', 'f3']);
+});
+
+// The phases after this one delete the original collection. The operator was told that the run stops.
+test('Phase 3 stops on Ctrl-C during the last batch too; --resume has nothing left to embed', async () => {
+  const controller = new AbortController();
+  const saved = [];
+  const result = await rebuild(freshState(['f1', 'f2']), {
+    provider: batchProvider({ before: () => controller.abort() }), saved, abortSignal: controller.signal,
+  });
+  assert.deepEqual(result, { processed: 2, cancelled: true });
+  const state = saved.at(-1);
+  assert.deepEqual(state.processed_ids, ['f1', 'f2']);
+  assert.notEqual(state.phase_completed, 3);
+  const provider = batchProvider();
+  await rebuild(state, { provider });
+  assert.equal(provider.requests.length, 0);
+  assert.equal(state.phase_completed, 3);
+});
+
+// One text too long fails its whole request. One at a time, everything before it was written.
+test('Phase 3 narrows a refused batch down to the entry the provider refuses: the ones before it are written and recorded', async () => {
+  const ids = ['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8'];
+  const provider = batchProvider({ texts: 8, before: (texts) => { if (texts.includes(factPayload('f6').data)) throw refused(); } });
+  const qdrant = store();
+  const saved = [];
+  await assert.rejects(() => rebuild(freshState(ids), { provider, qdrant, saved }), /this text is too long/);
+  assert.deepEqual(saved.at(-1).processed_ids, ['f1', 'f2', 'f3', 'f4', 'f5']);
+  assert.deepEqual(qdrant.writes.flat(), ['f1', 'f2', 'f3', 'f4', 'f5'], 'each once');
+  assert.deepEqual(provider.requests.at(-1), [factPayload('f6').data], 'the last request held that entry alone');
+});
+
+test('Phase 3 does not record a batch that Qdrant did not take; --resume writes it', async () => {
+  const qdrant = store({ before: (_points, n) => { if (n === 2) throw new Error('qdrant stopped'); } });
+  const saved = [];
+  await assert.rejects(() => rebuild(freshState(['f1', 'f2', 'f3', 'f4', 'f5']), { provider: batchProvider({ texts: 2 }), qdrant, saved }), /qdrant stopped/);
+  const state = saved.at(-1);
+  assert.deepEqual(state.processed_ids, ['f1', 'f2']);
+  const provider = batchProvider({ texts: 2 });
+  await rebuild(state, { provider, qdrant });
+  assert.deepEqual(provider.requests.flat(), ['f3', 'f4', 'f5'].map((id) => factPayload(id).data), 'nothing is paid for twice');
+  assert.equal(qdrant.points.size, 5);
+  assert.equal(state.phase_completed, 3);
+});
+
+// The count check before the swap subtracts `skipped`: counted twice, it would refuse the result.
+test('Phase 3 counts a skipped entry once, also when the batch it was in fails and is resumed', async () => {
+  const vault = { readFact: async (id) => ({ id, payload: id === 'empty' ? { project: 'p' } : factPayload(id) }) };
+  const qdrant = store({ before: (_points, n) => { if (n === 1) throw new Error('qdrant stopped'); } });
+  const saved = [];
+  await assert.rejects(() => rebuild(freshState(['empty', 'f1']), { provider: batchProvider(), qdrant, saved, vault }), /qdrant stopped/);
+  const state = saved.at(-1);
+  await rebuild(state, { provider: batchProvider(), qdrant, vault });
+  assert.equal(state.skipped, 1);
+  assert.deepEqual([...qdrant.points.keys()], ['f1']);
+  assert.deepEqual([...state.processed_ids].sort(), ['empty', 'f1']);
+});
+
+// A killed process wrote its last batches but did not record them. A fact is the same point again;
+// a doc gets its id from the path and the collection, so it is too.
+test('Phase 3 does not write a doc twice when a killed run had written it and not recorded it', async () => {
+  const qdrant = store();
+  const docs = ['a.md', 'b.md', 'sub/a.md'];
+  await rebuild(freshState(['f1'], docs), { provider: batchProvider(), qdrant });
+  const first = [...qdrant.points.keys()];
+  assert.equal(first.length, 4, 'two docs with the same frontmatter id in two files stay two points');
+  await rebuild(freshState(['f1'], docs), { provider: batchProvider(), qdrant });
+  assert.deepEqual([...qdrant.points.keys()], first);
+
+  const elsewhere = store();
+  const newMemory = makeMemory();
+  newMemory.config.vectorStore.config.collectionName = 'another-run';
+  await rebuild(freshState([], docs), { provider: batchProvider(), qdrant: elsewhere, newMemory });
+  assert.ok([...elsewhere.points.keys()].every((id) => /^[0-9a-f-]{36}$/.test(id) && !first.includes(id)), 'another collection gives other ids');
+});
+
+test('Phase 3 records progress about every `progressEvery` entries, whatever the batch size', async () => {
+  const ids = Array.from({ length: 10 }, (_, i) => `f${i}`);
+  const saved = [];
+  await rebuild(freshState(ids), { provider: batchProvider({ texts: 3 }), saved, progressEvery: 5 });
+  assert.deepEqual(saved.map((s) => [s.processed_ids.length, s.phase_completed]), [[6, undefined], [10, 3]]);
 });

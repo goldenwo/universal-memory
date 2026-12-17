@@ -182,6 +182,35 @@ test('embed wraps SDK 429 as PROVIDER_RATELIMIT, retryable:true', async () => {
   );
 });
 
+test('embedMany sends every text in one request and puts the vectors in the order of the texts', async () => {
+  const sent = [];
+  const fakeClient = {
+    embeddings: {
+      create: async (body) => {
+        sent.push(body);
+        // OpenAI documents an index for each vector, not the order they come in.
+        return { data: [{ index: 2, embedding: [3] }, { index: 0, embedding: [1] }, { index: 1, embedding: [2] }], usage: { prompt_tokens: 9 } };
+      },
+    },
+  };
+  const result = await openai.embedMany(['a', 'b', 'c'], { client: fakeClient, model: 'text-embedding-3-small' });
+  assert.deepEqual(sent, [{ model: 'text-embedding-3-small', input: ['a', 'b', 'c'] }]);
+  assert.deepEqual(result, { vectors: [[1], [2], [3]], usage: { tokensIn: 9, tokensOut: 0 } });
+});
+
+test('embedMany wraps SDK errors as embed does, and needs a key', async () => {
+  const failing = (status) => ({ embeddings: { create: async () => { throw Object.assign(new Error('no'), { status }); } } });
+  for (const [status, expected] of [[429, 'PROVIDER_RATELIMIT'], [400, 'PROVIDER_CONFIG'], [502, 'PROVIDER_UPSTREAM']]) {
+    await assert.rejects(() => openai.embedMany(['a', 'b'], { client: failing(status) }), (err) => err.class === expected && err.status === status);
+  }
+  await assert.rejects(() => openai.embedMany(['a', 'b'], { env: {} }), (err) => err.class === 'PROVIDER_CONFIG');
+});
+
+test('a request stays within what OpenAI documents: 2,048 texts, and the 40,000 tokens a minute of its smallest account', () => {
+  assert.ok(openai.embedBatch.texts <= 2048);
+  assert.ok(openai.embedBatch.bytes <= 40_000, 'a token is at least one byte');
+});
+
 test('factsInvoke calls injected client and returns { facts: string[], usage }', async () => {
   const fakeClient = {
     chat: { completions: { create: async () => ({
