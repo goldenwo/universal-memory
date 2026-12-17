@@ -3324,6 +3324,17 @@ for case in "Darwin|Docker Desktop" "MINGW64_NT-10.0-26100|Docker Desktop" "Linu
   _tpv_run "$T" $TPV_OLLAMA OLLAMA_HOST=http://localhost:11434 -- --yes </dev/null >/dev/null || true
   assert_eq "TPV3: $os, $engine" "$(_tpv_env "$T" "OLLAMA_HOST|COMPOSE_PROFILES")" "OLLAMA_HOST=http://host.docker.internal:11434  "
 done
+# --skip-docker goes on without a running docker. The native engine is the guess,
+# and it is said, because on Docker Desktop for Linux the relay would be wrong.
+for docker in answers silent; do
+  T="$TMPROOT/tpv3-$docker"; _tpv_setup "$T"
+  [ "$docker" = answers ] || printf '#!/bin/sh\nexit 1\n' > "$T/bin/docker"
+  # shellcheck disable=SC2086
+  TPV_OUT=$(_tpv_run "$T" $TPV_OLLAMA -- --yes --skip-docker </dev/null) || true
+  assert_eq "TPV3: --skip-docker, docker $docker: relay" "$(_tpv_env "$T" COMPOSE_PROFILES)" "COMPOSE_PROFILES=ollama-relay "
+  assert_eq "TPV3: --skip-docker, docker $docker: says it guessed" \
+    "$(grep -q 'Docker did not answer' <<< "$TPV_OUT" && echo yes || echo no)" "$([ "$docker" = silent ] && echo yes || echo no)"
+done
 
 echo ""
 echo "=== TPV4: one provider per surface: the choices and their keys ==="

@@ -1424,9 +1424,13 @@ if _um_uses ollama; then
 	# listens only on 127.0.0.1. A native Linux engine does neither, and that is
 	# where Ollama listens by default, so there compose runs a relay
 	# (docker-compose.yml, ollama-relay-host).
-	if [[ "$OLLAMA_HOST" == *://host.docker.internal* ]] && [ "$(uname -s)" = "Linux" ] \
-		&& [ "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)" != "Docker Desktop" ]; then
-		_um_relay=1
+	if [[ "$OLLAMA_HOST" == *://host.docker.internal* ]] && [ "$(uname -s)" = "Linux" ]; then
+		_um_engine=$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)
+		if [ "$_um_engine" != "Docker Desktop" ]; then _um_relay=1; fi
+		# Only --skip-docker gets this far without it.
+		if [ -z "$_um_engine" ]; then
+			warn "Docker did not answer, so this takes it for a native Linux engine. If it is Docker Desktop, run this installer again once it is up."
+		fi
 	fi
 	if [ -n "$_um_ollama_before" ] && [ "$_um_ollama_before" != "$OLLAMA_HOST" ]; then
 		info "Ollama address changed: was $_um_ollama_before, now $OLLAMA_HOST."
