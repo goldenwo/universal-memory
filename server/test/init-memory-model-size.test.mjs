@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { initMemory } from '../mem0-mcp-http.mjs';
 import { umAdd } from '../lib/add.mjs';
-import { getLogger } from '../lib/logger.mjs';
+import { _setLogStreamForTest } from '../lib/logger.mjs';
 import { GOOGLE, answerGoogle, answerOpenAI } from './helpers/fake-embedding-apis.mjs';
 import { fakeQdrant, useFakeNetwork } from './helpers/fake-ollama-qdrant.mjs';
 
@@ -39,7 +39,7 @@ async function listen(t, answer) {
  * Boots through initMemory() against the fakes; `use` runs against the booted memory and `paid`
  * collects the calls that would cost money.
  */
-async function boot(t, { provider, model, qdrant = fakeQdrant(), use = () => {}, paid = [] }) {
+async function boot(t, { provider, model, qdrant = fakeQdrant(), collection = 'memories', use = () => {}, paid = [] }) {
   const counted = (answer) => (pathname, body) => {
     paid.push(pathname);
     return answer(pathname, body);
@@ -53,6 +53,7 @@ async function boot(t, { provider, model, qdrant = fakeQdrant(), use = () => {},
       UM_FACTS_PROVIDER: provider,
       UM_EMBEDDING_MODEL: model,
       UM_FACTS_MODEL: undefined,
+      QDRANT_COLLECTION: collection,
       UM_OPENAI_API_KEY: 'sk-test-placeholder',
       UM_GOOGLE_API_KEY: 'AIza-test-placeholder',
       OPENAI_BASE_URL: `${openai}/v1`,
@@ -65,7 +66,7 @@ async function boot(t, { provider, model, qdrant = fakeQdrant(), use = () => {},
     (fn, ms, ...args) => realSetTimeout(fn, ms === 2000 ? 0 : ms, ...args));
   try {
     await use(await initMemory());
-    const held = qdrant.collections.get('memories');
+    const held = qdrant.collections.get(collection);
     const points = [...held.points.values()];
     return {
       qdrant,
@@ -117,49 +118,83 @@ for (const provider of ['openai', 'google']) {
     const qdrant = fakeQdrant();
     const paid = [];
     const { fatal } = await refusedBoot(t, { provider, model: 'not-listed', qdrant, paid });
-    assert.equal(fatal.length, 1, fatal.join('\n'));
-    assert.match(fatal[0], new RegExp(`PRICING_REGISTRY_DIM_MISSING.*${provider}/not-listed`));
+    assert.equal(fatal.length, 1);
+    assert.equal(fatal[0].code, 'PRICING_REGISTRY_DIM_MISSING');
+    assert.match(fatal[0].msg, new RegExp(`${provider}/not-listed`));
     assert.deepEqual(paid, []);
     assert.equal(qdrant.collections.get('memories').points.size, 0);
   });
 }
 
-/** Boots and expects it to fail; resolves to what the operator is told. */
-async function refusedBoot(t, opts) {
-  const told = [];
-  t.mock.method(console, 'error', (...args) => told.push(args.map(String).join(' ')));
-  const log = getLogger();
-  t.mock.method(log, 'fatal', (fields, msg) => told.push(`${fields.code} ${msg}`));
-  let tries = 0;
-  const { qdrant } = opts;
-  const counted = { ...qdrant, handle: (method, pathname, body) => {
-    if (method === 'PUT' && pathname === '/collections/memories') tries += 1;
-    return qdrant.handle(method, pathname, body);
-  } };
-  await assert.rejects(() => boot(t, { ...opts, qdrant: counted }));
-  return { fatal: told.filter((line) => /FATAL|EMBEDDING_STAMP_MISMATCH/.test(line)), tries };
+/** Boots a server that must refuse; resolves to its fatal log lines and how often it opened the collection. */
+async function refusedBoot(t, { qdrant, ...opts }) {
+  const lines = [];
+  _setLogStreamForTest({ write: (line) => { lines.push(line); } });
+  t.mock.method(console, 'error', () => {}); // mem0 prints the size error with its stack
+  let opens = 0;
+  const counted = {
+    ...qdrant,
+    handle: (method, pathname, body) => {
+      if (method === 'PUT' && pathname === '/collections/memories') opens += 1;
+      return qdrant.handle(method, pathname, body);
+    },
+  };
+  try {
+    await assert.rejects(() => boot(t, { ...opts, qdrant: counted }), /process\.exit\(1\)/);
+  } finally {
+    _setLogStreamForTest(null);
+  }
+  return { fatal: lines.map((line) => JSON.parse(line)).filter((line) => line.level === 'fatal'), opens };
 }
 
-// The collection of the old model has another size, so mem0 itself refuses it before the stamp
-// guard gets to run. The operator must still get the guard's message, not "Qdrant unreachable".
-test('a switch from the small to the large model is refused with the way out, and nothing is written', async (t) => {
+// In the refusals below it is mem0 that finds the wrong size, before the stamp guard runs, and the
+// server knows that error by its text alone. `opens` shows it was recognised: if a mem0 release
+// rewords it, the boot goes back to 30 tries and these tests fail.
+const LARGE = { provider: 'openai', model: 'text-embedding-3-large' };
+
+test('a switch from the small to the large model is refused at once with the way out, and nothing is written', async (t) => {
   const { qdrant } = await boot(t, { provider: 'openai', model: 'text-embedding-3-small' });
   const before = contents(qdrant);
-  const { fatal, tries } = await refusedBoot(t, { provider: 'openai', model: 'text-embedding-3-large', qdrant });
-  assert.equal(fatal.length, 1, fatal.join('\n'));
-  assert.match(fatal[0], /EMBEDDING_STAMP_MISMATCH.*text-embedding-3-small dim=1536.*text-embedding-3-large dim=3072.*um-cli reindex --confirm/);
-  assert.ok(tries <= 2, `a wrong size is no outage, yet boot tried ${tries} times`);
+  const { fatal, opens } = await refusedBoot(t, { ...LARGE, qdrant });
+  assert.equal(fatal.length, 1);
+  assert.equal(fatal[0].code, 'EMBEDDING_STAMP_MISMATCH');
+  assert.match(fatal[0].msg, /text-embedding-3-small dim=1536.*text-embedding-3-large dim=3072.*cli\/reindex\.mjs --confirm/);
+  assert.ok(opens <= 2, `mem0 opens it once and retries once, not ${opens} times`);
   assert.equal(contents(qdrant), before);
 });
 
-// Versions before this fix left one behind: the collection was made, then the stamp was refused.
-test('an unstamped collection of another size is refused at once, naming both sizes', async (t) => {
+// Releases before this fix left an empty one behind: the collection was made, then the stamp refused.
+for (const points of [[], [['1', { id: '1', payload: { userId: 'u', data: 'a memory' } }]]]) {
+  test(`an unstamped 1536 collection with ${points.length} points is refused for the large model, with both ways out`, async (t) => {
+    const qdrant = fakeQdrant();
+    qdrant.collections.set('memories', { size: 1536, points: new Map(points) });
+    const before = contents(qdrant);
+    const { fatal, opens } = await refusedBoot(t, { ...LARGE, qdrant });
+    assert.equal(fatal.length, 1);
+    assert.equal(fatal[0].code, 'EMBEDDING_SIZE_MISMATCH');
+    assert.match(fatal[0].msg, /Expected: 3072, got: 1536.*holds memories.*cli\/reindex\.mjs --confirm.*empty.*QDRANT_COLLECTION/);
+    assert.ok(opens <= 2, `mem0 opens it once and retries once, not ${opens} times`);
+    assert.equal(contents(qdrant), before);
+  });
+}
+
+test('a 1536 collection whose stamp already says the large model is refused, and not sent to reindex', async (t) => {
+  const qdrant = fakeQdrant();
+  const stamp = { id: 's', payload: { id: '_um_embedding_stamp', userId: '_um_system', stamp: { ...LARGE, dim: 3072 } } };
+  qdrant.collections.set('memories', { size: 1536, points: new Map([['s', stamp]]) });
+  const { fatal } = await refusedBoot(t, { ...LARGE, qdrant });
+  assert.equal(fatal.length, 1);
+  assert.equal(fatal[0].code, 'EMBEDDING_SIZE_MISMATCH');
+  assert.match(fatal[0].msg, /stamp matches.*QDRANT_COLLECTION to a new name/);
+  assert.doesNotMatch(fatal[0].msg, /reindex\.mjs/);
+});
+
+test('the advised new QDRANT_COLLECTION name starts the large model and leaves the old collection alone', async (t) => {
   const qdrant = fakeQdrant();
   qdrant.collections.set('memories', { size: 1536, points: new Map() });
-  const { fatal, tries } = await refusedBoot(t, { provider: 'openai', model: 'text-embedding-3-large', qdrant });
-  assert.equal(fatal.length, 1, fatal.join('\n'));
-  assert.match(fatal[0], /Expected: 3072, got: 1536.*UM_EMBEDDING_MODEL.*QDRANT_COLLECTION/);
-  assert.doesNotMatch(fatal[0], /unreachable/);
-  assert.ok(tries <= 2, `a wrong size is no outage, yet boot tried ${tries} times`);
-  assert.equal(qdrant.collections.get('memories').points.size, 0);
+  const before = contents(qdrant);
+  const { size, stamps } = await boot(t, { ...LARGE, qdrant, collection: 'memories_large' });
+  assert.equal(size, 3072);
+  assert.deepEqual(stamps, [{ ...LARGE, dim: 3072 }]);
+  assert.equal(contents(qdrant), before);
 });

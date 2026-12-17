@@ -102,7 +102,7 @@ test('switching to a model of another vector size: the boot stops at once and sa
   const { fatal, opens } = await refusedBoot(t, { ollama, qdrant, model: 'all-minilm' });
   assert.equal(fatal.length, 1);
   assert.equal(fatal[0].code, 'EMBEDDING_STAMP_MISMATCH');
-  assert.match(fatal[0].msg, /nomic-embed-text dim=768.*all-minilm dim=384.*um-cli reindex --confirm/);
+  assert.match(fatal[0].msg, /nomic-embed-text dim=768.*all-minilm dim=384.*cli\/reindex\.mjs --confirm/);
   assert.ok(opens <= 2, `mem0 opens it once and retries once; waiting longer cannot change its size (${opens} tries)`);
 });
 
@@ -112,7 +112,7 @@ test('a collection of another vector size that has no stamp: the boot says to re
   qdrant.collections.get('memories').points.clear();
   const { fatal } = await refusedBoot(t, { ollama, qdrant, model: 'all-minilm' });
   assert.equal(fatal.length, 1);
-  assert.match(fatal[0].msg, /wrong vector size.*ollama\/all-minilm.*um-cli reindex --confirm/);
+  assert.match(fatal[0].msg, /wrong vector size.*ollama\/all-minilm.*cli\/reindex\.mjs --confirm/);
   assert.equal(qdrant.collections.get('memories').points.size, 0);
 });
 
