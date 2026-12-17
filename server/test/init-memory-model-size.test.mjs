@@ -11,94 +11,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import path from 'node:path';
 import { initMemory } from '../mem0-mcp-http.mjs';
 import { umAdd } from '../lib/add.mjs';
 import { getLogger } from '../lib/logger.mjs';
-import { fakeQdrant } from './helpers/fake-qdrant.mjs';
-import { tempDir } from './helpers/tmpdir.mjs';
-
-const GOOGLE = 'https://generativelanguage.googleapis.com';
-const QDRANT = 'http://qdrant.test:6333';
-
-// What the live APIs return when a request names no size (the providers' documentation).
-const NATIVE = {
-  'text-embedding-3-small': 1536,
-  'text-embedding-3-large': 3072,
-  'gemini-embedding-2': 3072,
-  'text-embedding-004': 768,
-};
-
-const vectorFor = (model, asked) => {
-  const native = NATIVE[model];
-  if (!native) return { error: `The model \`${model}\` does not exist` };
-  if (asked > native) return { error: `Invalid value for 'dimensions' = ${asked}. Must be less than or equal to ${native}` };
-  return { vector: new Array(asked ?? native).fill(0.5) };
-};
+import { GOOGLE, answerGoogle, answerOpenAI } from './helpers/fake-embedding-apis.mjs';
+import { fakeQdrant, useFakeNetwork } from './helpers/fake-ollama-qdrant.mjs';
 
 /**
- * OpenAI's /embeddings on a loopback port. Stubbing fetch is not enough for this provider: the
- * client bundled with mem0 does not use fetch, so its requests would go out to the real API.
- * Both clients read OPENAI_BASE_URL.
+ * answerOpenAI on a loopback port, for the client bundled with mem0: it does not use fetch, so
+ * with fetch alone stubbed its requests would go out to the real API. Both clients read
+ * OPENAI_BASE_URL.
  */
-async function fakeOpenAI(t) {
+async function listenAsOpenAI(t) {
   const server = http.createServer(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += chunk;
-    const { model, dimensions, encoding_format: format } = JSON.parse(text);
-    const { error, vector } = vectorFor(model, dimensions);
-    res.writeHead(error ? 400 : 200, { 'content-type': 'application/json' });
-    if (error) return res.end(JSON.stringify({ error: { message: error, type: 'invalid_request_error' } }));
-    const embedding = format === 'base64' ? Buffer.from(Float32Array.from(vector).buffer).toString('base64') : vector;
-    return res.end(JSON.stringify({ object: 'list', model, data: [{ object: 'embedding', index: 0, embedding }], usage: { prompt_tokens: 1, total_tokens: 1 } }));
+    const answer = answerOpenAI(req.url, JSON.parse(text));
+    res.writeHead(answer.status, { 'content-type': 'application/json' });
+    res.end(await answer.text());
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   return `http://127.0.0.1:${server.address().port}`;
 }
 
 /** Boots through initMemory() against the fakes; `use` runs against the booted memory. */
 async function boot(t, { provider, model, qdrant = fakeQdrant(), use = () => {} }) {
-  const openai = await fakeOpenAI(t);
-  const env = {
-    UM_EMBEDDING_PROVIDER: provider,
-    UM_FACTS_PROVIDER: provider,
-    UM_EMBEDDING_MODEL: model,
-    UM_OPENAI_API_KEY: 'sk-test-placeholder',
-    UM_GOOGLE_API_KEY: 'AIza-test-placeholder',
-    OPENAI_BASE_URL: `${openai}/v1`,
-    QDRANT_HOST: 'qdrant.test',
-    QDRANT_PORT: '6333',
-    QDRANT_COLLECTION: 'memories',
-    MEM0_HISTORY_DB_PATH: path.join(tempDir('um-model-size-'), 'history.db'),
-    UM_FACTS_MODEL: undefined,
-    UM_TEST_MOCK_SDK: undefined,
-  };
-  const before = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
-  const put = (vars) => {
-    for (const [k, v] of Object.entries(vars)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-  };
-  put(env);
-
-  const realFetch = globalThis.fetch;
-  const fetchMock = t.mock.method(globalThis, 'fetch', async (input, init) => {
-    const req = new Request(input, init);
-    const url = new URL(req.url);
-    if (url.origin === openai) return realFetch(input, init);
-    const text = await req.text();
-    const body = text ? JSON.parse(text) : undefined;
-    if (url.origin === QDRANT) return qdrant.handle(req.method, url.pathname, body);
-    if (url.origin === GOOGLE) {
-      const [, asked] = url.pathname.match(/models\/([^:]+):batchEmbedContents$/) ?? [];
-      const { error, vector } = vectorFor(asked, body.requests[0].outputDimensionality);
-      return error
-        ? Response.json({ error: { code: 400, message: error } }, { status: 400 })
-        : Response.json({ embeddings: [{ values: vector }] });
-    }
-    throw new TypeError(`fetch failed: ${url.origin} is not part of this test`);
+  const openai = await listenAsOpenAI(t);
+  const network = useFakeNetwork(t, {
+    qdrant,
+    hosts: { [openai]: answerOpenAI, [GOOGLE]: answerGoogle },
+    env: {
+      UM_EMBEDDING_PROVIDER: provider,
+      UM_FACTS_PROVIDER: provider,
+      UM_EMBEDDING_MODEL: model,
+      UM_FACTS_MODEL: undefined,
+      UM_OPENAI_API_KEY: 'sk-test-placeholder',
+      UM_GOOGLE_API_KEY: 'AIza-test-placeholder',
+      OPENAI_BASE_URL: `${openai}/v1`,
+    },
   });
   const exitMock = t.mock.method(process, 'exit', (code) => { throw new Error(`process.exit(${code})`); });
   // initMemory waits 2 s between its 30 tries; a boot that fails must not take a minute here.
@@ -116,10 +67,9 @@ async function boot(t, { provider, model, qdrant = fakeQdrant(), use = () => {} 
       memories: points.filter((p) => p.payload.id !== '_um_embedding_stamp'),
     };
   } finally {
-    fetchMock.mock.restore();
+    network.restore();
     exitMock.mock.restore();
     timeoutMock.mock.restore();
-    put(before);
   }
 }
 

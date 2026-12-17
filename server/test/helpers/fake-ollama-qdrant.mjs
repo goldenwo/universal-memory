@@ -60,6 +60,9 @@ export function fakeQdrant({ createMs = 0 } = {}) {
       }
       return ok({ operation_id: 0, status: 'completed' });
     }
+    if (op === 'points/search') {
+      return body.vector.length === held.size ? ok([]) : fail(400, `Vector dimension error: expected dim: ${held.size}, got ${body.vector.length}`);
+    }
     if (op === 'points/scroll') {
       const user = body.filter?.must?.find((c) => c.key === 'userId')?.match.value;
       return ok({ points: [...held.points.values()].filter((p) => !user || p.payload.userId === user), next_page_offset: null });
@@ -71,13 +74,15 @@ export function fakeQdrant({ createMs = 0 } = {}) {
 
 /**
  * Points fetch and process.env at the fakes until the returned function is called. `env` is laid
- * over Ollama-everywhere defaults; an `undefined` value unsets the variable. `requests` collects
- * every URL asked for. Any other host fails the way an unreachable one does.
+ * over Ollama-everywhere defaults; an `undefined` value unsets the variable. `hosts` adds more
+ * answers, as { origin: (pathname, body) => Response }. `requests` collects every URL asked for.
+ * Any other host fails the way an unreachable one does.
  *
- * Not for openai embeddings: mem0 bundles its own OpenAI client, which uses node-fetch, so its
- * calls would leave the machine.
+ * Not enough for openai embeddings: mem0 bundles its own OpenAI client, which uses node-fetch, so
+ * its calls would leave the machine. Point OPENAI_BASE_URL at a loopback server for those, as
+ * init-memory-model-size.test.mjs does.
  */
-export function useFakeNetwork(t, { ollama, qdrant, env: overrides = {} }) {
+export function useFakeNetwork(t, { ollama, qdrant, hosts = {}, env: overrides = {} }) {
   const env = {
     UM_EMBEDDING_PROVIDER: 'ollama',
     UM_FACTS_PROVIDER: 'ollama',
@@ -107,6 +112,7 @@ export function useFakeNetwork(t, { ollama, qdrant, env: overrides = {} }) {
     const body = text ? JSON.parse(text) : undefined;
     if (url.origin === OLLAMA) return ollama(url.pathname, body);
     if (url.origin === QDRANT) return qdrant.handle(req.method, url.pathname, body);
+    if (hosts[url.origin]) return hosts[url.origin](url.pathname, body);
     throw new TypeError(`fetch failed: ${url.origin} is not part of this test`);
   });
   return {
