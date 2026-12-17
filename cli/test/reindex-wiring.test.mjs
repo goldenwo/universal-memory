@@ -809,6 +809,25 @@ test('a new run replaces what an earlier partial run left: no doubled docs, no s
   for (const name of await collectionsOf(inst.name)) assert.doesNotMatch(JSON.stringify(await points(name)), /must-not-be-stored/);
 });
 
+test('a collection that only looks like a leftover is named and left alone: a date is eight hex digits too', async () => {
+  const inst = await install();
+  const mine = `${inst.name}_20261215`;
+  await createCollection(mine, 4);
+  await putPoint(mine, { id: 1, vector: [1, 0, 0, 0], payload: { userId: USER, data: 'the only copy' } });
+  // And what a run leaves that dies while it fills its new collection.
+  failOnce((method, url, body) => method === 'PUT' && url.endsWith('/points') && body.includes(FACTS[1]));
+  assert.equal((await reindex(inst)).code, 1);
+  const unfinished = (await collectionsOf(inst.name)).find((n) => /_[0-9a-f]{8}_\d{17}$/.test(n));
+
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  for (const name of [mine, unfinished]) {
+    assert.ok((await collectionsOf(inst.name)).includes(name), `${name} is still there`);
+    assert.ok(out.includes(name), out);
+  }
+  assert.equal((await points(mine)).length, 1);
+});
+
 test('--resume refuses an earlier run whose stamp is damaged, and says how to clear it', async () => {
   const inst = await install({ facts: [] });
   await leaveOldPartialRun(inst);

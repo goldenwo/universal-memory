@@ -103,25 +103,36 @@ export function createCollections(client, out) {
   }
 
   /**
-   * Deletes what earlier reindexes of `alias` left unfinished. A rebuilt collection gets its stamp
-   * when it is complete, and a server stamps any collection it opens, so one without a readable
-   * stamp was never in use. Versions up to 1.32.1 stored a damaged stamp that could hold provider
-   * API keys; those go too.
+   * Deletes the rebuilt collections of `alias` that versions up to 1.32.1 left with a damaged stamp:
+   * it is the whole mem0 setup and can hold provider API keys. Any other that no reindex finished is
+   * only named. By its name it can also be something the user made (a date is eight hex digits).
    */
-  async function deleteUnfinished(alias) {
+  async function clearLeftovers(alias) {
     const { aliases } = await client.getAliases();
+    const unfinished = [];
     for (const { name } of (await client.getCollections()).collections) {
       const rebuilt = name.startsWith(`${alias}_`) && /^[0-9a-f]{8}(_\d{17})?$/.test(name.slice(alias.length + 1));
       if (!rebuilt || aliases.some((a) => a.collection_name === name)) continue;
-      if ((await systemRecords(name)).some((r) => typeof r.stamp?.provider === 'string')) continue;
-      out.write(`[reindex] removing ${name}, left unfinished by an earlier reindex\n`);
-      await client.deleteCollection(name);
+      const stamps = (await systemRecords(name)).map((r) => r.stamp);
+      if (stamps.some((s) => typeof s?.provider === 'string')) continue;
+      if (stamps.some((s) => s?.memory)) {
+        out.write(`[reindex] removing ${name}: an earlier version left it unfinished, with the provider setup stored in it\n`);
+        await client.deleteCollection(name);
+      } else {
+        unfinished.push(name);
+      }
+    }
+    if (unfinished.length > 0) {
+      out.write(
+        `[reindex] left alone, because no reindex finished them and they may be yours: ${unfinished.join(', ')}. ` +
+        'Look at what they hold, and delete them in Qdrant if you do not need them\n',
+      );
     }
   }
 
   /** The empty collection to rebuild `alias` into, for vectors of `size`. */
   async function createTarget({ alias, target, size }) {
-    await deleteUnfinished(alias);
+    await clearLeftovers(alias);
     await createLike(alias, target, size);
   }
 
