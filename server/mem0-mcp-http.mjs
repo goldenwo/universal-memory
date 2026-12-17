@@ -452,27 +452,6 @@ export async function initMemory() {
 	// value), scoped exactly like /api/stats' own scan. Inert until a decay-enabled search or
 	// the boot kick calls refreshIfDue() — with decay off nothing runs (I2).
 	undatedImputation.configure({ scan: () => umGetAll(memory, { userId: USER_ID, limit: FULL_SCAN_LIMIT }) });
-	// DE5 — wire the embedding-stamp guard. The wrapper handles the 3 branches
-	// (null/match/mismatch) and the verifyDim probe. Production deps:
-	//   - memory: the live Memory instance (warmed below)
-	//   - stamp:  createStampClient bound to the same Memory
-	//   - log:    pino logger from getLogger()
-	//   - env:    process.env (UM_EMBEDDING_PROVIDER + UM_EMBEDDING_MODEL drive the expected shape)
-	//   - embedder: mem0 exposes the embedder instance as memory.embedder; we
-	//     adapt its `embed(text)` signature to the `embedQuery(text)` API
-	//     verifyDim expects so the dim probe goes through the same path
-	//     mem0 will use for real reads/writes.
-	const stampClient = createStampClient({ memory });
-	const embedderAdapter = memory.embedder
-		? { embedQuery: (text) => memory.embedder.embed(text) }
-		: undefined;
-	const checkStamp = () => initMemoryWithGuard({
-		memory,
-		stamp: stampClient,
-		log: getLogger(),
-		env: process.env,
-		embedder: embedderAdapter,
-	});
 	// Retry warmup — Qdrant may not be fully ready the instant the container reports healthy,
 	// and compose's depends_on/service_healthy cannot be fully trusted across all Qdrant image
 	// tags (some image variants don't ship the binaries their healthchecks would need).
@@ -491,13 +470,6 @@ export async function initMemory() {
 			console.log(`[mem0-mcp] Memory initialized, Qdrant reachable (attempt ${i})`);
 			break;
 		} catch (err) {
-			// mem0 found the collection at another size than the configured model's: no outage, so
-			// no retry. If a stamp names the model that made it, the guard refuses with the way out.
-			if (err.message.includes('wrong vector size')) {
-				if (await stampClient.read()) await checkStamp();
-				console.error(`[mem0-mcp] FATAL: ${err.message}. Set UM_EMBEDDING_MODEL to the model that made this collection, or QDRANT_COLLECTION to a new name.`);
-				throw err;
-			}
 			if (i === MAX_ATTEMPTS) {
 				// mem0 measures a self-hosted embedding model inside the same init, before it
 				// touches Qdrant, so a daemon that is down also ends here.
@@ -524,7 +496,27 @@ export async function initMemory() {
 			"D2 payload-index init failed; filtered queries will full-scan",
 		), "log:collection_init:failed");
 	}
-	await checkStamp();
+	// DE5 — wire the embedding-stamp guard. The wrapper handles the 3 branches
+	// (null/match/mismatch) and the verifyDim probe. Production deps:
+	//   - memory: the live Memory instance (warmed above)
+	//   - stamp:  createStampClient bound to the same Memory
+	//   - log:    pino logger from getLogger()
+	//   - env:    process.env (UM_EMBEDDING_PROVIDER + UM_EMBEDDING_MODEL drive the expected shape)
+	//   - embedder: mem0 exposes the embedder instance as memory.embedder; we
+	//     adapt its `embed(text)` signature to the `embedQuery(text)` API
+	//     verifyDim expects so the dim probe goes through the same path
+	//     mem0 will use for real reads/writes.
+	const stampClient = createStampClient({ memory });
+	const embedderAdapter = memory.embedder
+		? { embedQuery: (text) => memory.embedder.embed(text) }
+		: undefined;
+	await initMemoryWithGuard({
+		memory,
+		stamp: stampClient,
+		log: getLogger(),
+		env: process.env,
+		embedder: embedderAdapter,
+	});
 	// #231: route .search through the native read (umSearch) — mem0 3.x's
 	// search validator hard-requires snake entity filters that can never
 	// match UM's camelCase payloads (spec D8; caught live by the A9 eval).
