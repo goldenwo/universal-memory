@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as openai from '../../lib/provider/openai.mjs';
+import { PRICING } from '../../lib/pricing.mjs';
 import { FACTS_SYSTEM_PROMPT } from '../../lib/provider/facts-prompt.mjs';
 
 test('exports providerName and supports table', () => {
@@ -64,8 +65,11 @@ test('embedderConfig states the configured model\'s own vector size', () => {
   assert.equal(dims({}), 1536);
 });
 
-test('embedderConfig always states a size: without one mem0 measures it with a paid call', () => {
+test('embedderConfig always states a size: without one mem0 measures it with a paid call', (t) => {
   assert.equal(openai.embedderConfig({ UM_EMBEDDING_MODEL: 'not-listed' }).config.embeddingDims, 1536);
+  PRICING.openai.models['listed-at-0'] = { in: 0, out: 0, type: 'embed', dim: 0 }; // mem0 reads 0 as "not stated"
+  t.after(() => { delete PRICING.openai.models['listed-at-0']; });
+  assert.equal(openai.embedderConfig({ UM_EMBEDDING_MODEL: 'listed-at-0' }).config.embeddingDims, 1536);
 });
 
 test('factsLlmConfig emits mem0 llm block from env', () => {

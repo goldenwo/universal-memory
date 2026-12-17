@@ -74,6 +74,17 @@ export function priceFor(provider, model) {
   return PRICING[provider]?.models?.[model] ?? { in: 0, out: 0, type: 'unknown' };
 }
 
+/** What may stand as the size of an embedding vector: in this table, a collection or a stamp. */
+export function isVectorSize(dim) {
+  return Number.isInteger(dim) && dim > 0;
+}
+
+/** The vector size listed for (provider, model); undefined when the table has none that is usable. */
+export function listedVectorSize(provider, model) {
+  const { dim } = priceFor(provider, model);
+  return isVectorSize(dim) ? dim : undefined;
+}
+
 export function computeCost(provider, model, tokensIn, tokensOut) {
   const base = priceFor(provider, model);
   const p = base.longPrompt && tokensIn > base.longPrompt.overTokensIn ? base.longPrompt : base;

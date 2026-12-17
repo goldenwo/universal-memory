@@ -15,7 +15,7 @@
 
 import { ProviderError } from './errors.mjs';
 import { FACTS_SYSTEM_PROMPT } from './facts-prompt.mjs';
-import { priceFor } from '../pricing.mjs';
+import { listedVectorSize } from '../pricing.mjs';
 
 export const providerName = 'openai';
 
@@ -35,14 +35,14 @@ export const defaults = {
   summarizerEffort: 'low',
   judgeThreshold: 0.85,
   embeddingModel: DEFAULT_EMBEDDING_MODEL,
-  embeddingDim: priceFor(providerName, DEFAULT_EMBEDDING_MODEL).dim,
+  embeddingDim: listedVectorSize(providerName, DEFAULT_EMBEDDING_MODEL),
   factsModel: 'gpt-6-luna',
 };
 
 // The pricing table is the one place that lists vector sizes. A model it does not list still
 // gets a stated size (the default's): without one mem0 would measure the model with a paid call,
 // and the boot guard refuses an unlisted model anyway.
-const embeddingDimOf = (model) => priceFor(providerName, model).dim ?? defaults.embeddingDim;
+const embeddingDimOf = (model) => listedVectorSize(providerName, model) ?? defaults.embeddingDim;
 
 export const requires = ['UM_OPENAI_API_KEY', 'OPENAI_API_KEY'];
 

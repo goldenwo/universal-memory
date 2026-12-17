@@ -16,7 +16,7 @@
 
 import { ProviderError } from './errors.mjs';
 import { FACTS_SYSTEM_PROMPT } from './facts-prompt.mjs';
-import { priceFor } from '../pricing.mjs';
+import { listedVectorSize } from '../pricing.mjs';
 
 export const providerName = 'google';
 
@@ -32,14 +32,14 @@ export const defaults = {
   // mismatches this stamp at boot and needs `um-cli reindex --confirm`.
   summarizerModel: 'gemini-3.6-flash',
   embeddingModel: DEFAULT_EMBEDDING_MODEL,
-  embeddingDim: priceFor(providerName, DEFAULT_EMBEDDING_MODEL).dim,
+  embeddingDim: listedVectorSize(providerName, DEFAULT_EMBEDDING_MODEL),
   factsModel: 'gemini-3.6-flash',
 };
 
 // The pricing table is the one place that lists vector sizes. A model it does not list still
 // gets a stated size (the default's): without one mem0 would measure the model with a paid call,
 // and the boot guard refuses an unlisted model anyway.
-const embeddingDimOf = (model) => priceFor(providerName, model).dim ?? defaults.embeddingDim;
+const embeddingDimOf = (model) => listedVectorSize(providerName, model) ?? defaults.embeddingDim;
 
 // @google/genai 3.x sends Gemini Developer API calls to v1 unless told otherwise; 2.x sent
 // v1beta. Stay on v1beta, the version every call here has used, so the SDK bump changes
