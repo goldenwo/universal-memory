@@ -626,8 +626,11 @@ async function rebuildFact(newMemory, vault, id, { _qdrantClient, _embedProvider
  * that is not written.
  */
 async function rebuildOne(newMemory, vault, id, { _qdrantClient, _embedProviderOverride } = {}) {
-  if (!id.endsWith('.md')) return rebuildFact(newMemory, vault, id, { _qdrantClient, _embedProviderOverride });
-  const parsed = await vault.read(id);
+  if (!String(id).endsWith('.md')) return rebuildFact(newMemory, vault, id, { _qdrantClient, _embedProviderOverride });
+  const parsed = await vault.read(id).catch((err) => {
+    if (err.code !== 'ENOENT') throw err;
+    throw new Error(`${id} is gone from the vault since this reindex listed it; run again without --resume to start over`, { cause: err });
+  });
   const { frontmatter } = parsed;
   // #362: a vault doc is rebuilt as reindexDoc writes it (title + body, schema_version
   // metadata). A path the rule refuses — only possible when resuming a snapshot taken
@@ -888,7 +891,7 @@ export async function createVaultAdapter({ vaultDir, oldMemory, userId, _listAll
     const rows = all?.results || all || [];
     const byId = new Map();
     for (const item of rows) {
-      if (item?.id) byId.set(item.id, item);
+      if (item?.id != null) byId.set(item.id, item); // Qdrant also allows numbers, 0 included
     }
     factCache = byId;
     return factCache;
@@ -932,7 +935,7 @@ export function wrapOldMemoryForReindex(memory, { userId, _listAll = umGetEvery 
           const out = [];
           for (const item of rows) {
             const id = item?.id;
-            if (!id) continue;
+            if (id == null) continue;
             if (vaultIdSet.has(item?.metadata?.id)) continue;
             out.push(id);
           }

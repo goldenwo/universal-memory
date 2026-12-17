@@ -944,6 +944,29 @@ for (const written of [0, 2]) test(`a run that stopped with ${written} entries w
   assert.ok(out.includes(state.target_collection), 'and named');
 });
 
+test('a fact with a number for an id is rebuilt like any other, 0 included', async () => {
+  const inst = await install();
+  for (const id of [0, 42]) await putPoint(inst.name, { ...storedLater('nomic-embed-text'), id });
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  assert.deepEqual((await points(inst.name)).map((p) => p.id).filter((id) => typeof id === 'number').sort((a, b) => a - b), [0, 42]);
+});
+
+test('a vault file that is gone when --resume needs it: the message says to start over, and that works', async () => {
+  const inst = await install();
+  failOnce((method, url, body) => method === 'PUT' && url.endsWith('/points') && body.includes('"type":"note"'));
+  assert.equal((await reindex(inst)).code, 1);
+  const state = JSON.parse(await readFile(inst.checkpoint, 'utf8'));
+  await writeFile(inst.checkpoint, JSON.stringify({ ...state, processed_ids: state.snapshot.vault_paths.slice(0, 1) })); // one doc was done
+  await rm(path.join(inst.vaultDir, state.snapshot.vault_paths[1]));
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 1);
+  assert.match(out, /is gone from the vault.*run again without --resume/i);
+  const again = await reindex(inst);
+  assert.equal(again.code, 0, again.out);
+  assert.equal(entriesIn(await points(inst.name)).length, entriesIn(inst.before).length, 'the entry itself is kept');
+});
+
 // What versions up to 1.32.1 left behind: they got as far as phase 4, then stopped.
 async function leaveOldPartialRun(inst) {
   await reindex(inst, { flags: ['--dry-run'] });
