@@ -23,8 +23,11 @@ const places = {
     : server.match(new RegExp(`^if _um_uses ${p}; then _UM_PROVIDER_VARS\\+=\\((.*)\\); fi$`, 'm'))?.[1]),
   'server/install.sh, --verify: the names it reports': (p) => server.match(new RegExp(`_ev_need ${p} +"([^"]*)"`))?.[1],
   'server/install.sh, --verify: the values it accepts': (p) => server.match(new RegExp(`_ev_need ${p} +"[^"]*" +(.*)$`, 'm'))?.[1],
-  'installer/install.sh, the --yes check': (p) => installer.match(new RegExp(`^      ${p}\\)\\n([\\s\\S]*?);;`, 'm'))?.[1],
-  'installer/wizard-lib.sh, what the wizard asks for': (p) => wizard.match(new RegExp(`^ +${p}\\) +(\\[\\[ -n .*)$`, 'm'))?.[1],
+  // The check alone, not the message or the prompt beside it, which repeat the names.
+  'installer/install.sh, what counts as a key': (p) => (p === 'openai'
+    ? installer.match(/^      openai\)\n +\[\[ -n "([^"]*)" \]\]/m)?.[1]
+    : installer.match(new RegExp(`^ +${p}\\) +names="([^"]*)"`, 'm'))?.[1]),
+  'installer/wizard-lib.sh, what counts as a key': (p) => wizard.match(new RegExp(`^ +${p}\\) +\\[\\[ -n "([^"]*)" \\]\\]`, 'm'))?.[1],
 };
 
 for (const [name, { requires }] of Object.entries(providers)) {

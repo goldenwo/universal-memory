@@ -175,10 +175,17 @@ wizard_select() {
   done
 }
 
+wizard_saved_key() {
+  # wizard_saved_key <provider>: is its key one that a re-run keeps in server/.env?
+  [[ " ${WIZARD_SAVED_KEYS:-} " == *" $1 "* ]] || return 1
+  echo "  keeping the $1 key in server/.env (to change it, export the new one and run this again)"
+}
+
 wizard_collect_keys() {
   # wizard_collect_keys
   # Reads UM_*_PROVIDER vars from env, walks the unique set of providers,
-  # prompts for any whose API key is not already in env. Skips ollama.
+  # prompts for any whose API key is not already in env. Skips ollama, and the
+  # providers in WIZARD_SAVED_KEYS, whose key a re-run keeps in server/.env.
   #
   # The plan-doc snippet uses `done <<< "$providers"`, which redirects the
   # entire while-loop body's stdin to the provider list herestring — that
@@ -191,8 +198,8 @@ wizard_collect_keys() {
   while IFS= read -r p <&3; do
     case "$p" in
       openai)    [[ -n "${UM_OPENAI_API_KEY:-${OPENAI_API_KEY:-}}" ]]    || wizard_validate_api_key openai    OPENAI_API_KEY ;;
-      anthropic) [[ -n "${UM_ANTHROPIC_API_KEY:-${ANTHROPIC_API_KEY:-}}" ]] || wizard_validate_api_key anthropic ANTHROPIC_API_KEY ;;
-      google)    [[ -n "${UM_GOOGLE_API_KEY:-${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}}" ]] || wizard_validate_api_key google GOOGLE_API_KEY ;;
+      anthropic) [[ -n "${UM_ANTHROPIC_API_KEY:-${ANTHROPIC_API_KEY:-}}" ]] || wizard_saved_key anthropic || wizard_validate_api_key anthropic ANTHROPIC_API_KEY ;;
+      google)    [[ -n "${UM_GOOGLE_API_KEY:-${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}}" ]] || wizard_saved_key google || wizard_validate_api_key google GOOGLE_API_KEY ;;
       ollama)    : ;;  # no key needed
     esac
   done 3<<< "$providers"

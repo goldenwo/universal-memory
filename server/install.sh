@@ -1392,6 +1392,9 @@ if _um_uses anthropic; then _UM_PROVIDER_VARS+=(UM_ANTHROPIC_API_KEY ANTHROPIC_A
 if _um_uses google; then _UM_PROVIDER_VARS+=(UM_GOOGLE_API_KEY GOOGLE_API_KEY GEMINI_API_KEY); fi
 # Again, now for the keys: [O]verwrite has no backup to carry them over from.
 _um_keep_from_env_file "${_UM_PROVIDER_VARS[@]}"
+# A model only when exported: one in .env may be the old provider's, and the
+# carry-over decides about it.
+_UM_PROVIDER_VARS+=(UM_EMBEDDING_MODEL UM_SUMMARIZER_MODEL UM_FACTS_MODEL)
 
 # Vectors of one embedding model do not fit those of another, and the server
 # refuses to start on a mix (initMemoryWithGuard in mem0-mcp-http.mjs).
@@ -1399,7 +1402,8 @@ if [ -f "$ENV_FILE" ]; then
 	_um_embed_before=$(_um_env_file_value UM_EMBEDDING_PROVIDER); _um_embed_before="${_um_embed_before:-openai}"
 	if [ "$_um_embed_before" != "${UM_EMBEDDING_PROVIDER:-openai}" ]; then
 		warn "Embeddings change from $_um_embed_before to ${UM_EMBEDDING_PROVIDER:-openai}. If this install already holds memories, the server will not start until they are reindexed; its log gives the command."
-		warn "  To leave embeddings as they were, run this again with UM_EMBEDDING_PROVIDER=$_um_embed_before."
+		_um_embed_model=$(_um_env_file_value UM_EMBEDDING_MODEL)
+		warn "  To leave embeddings as they were, run this again with UM_EMBEDDING_PROVIDER=$_um_embed_before${_um_embed_model:+ UM_EMBEDDING_MODEL=$_um_embed_model}."
 	fi
 fi
 

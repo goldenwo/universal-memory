@@ -417,6 +417,19 @@ _um_server_env() {
   if [[ "$line" =~ $re ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
 }
 
+# _um_have_key_of PROVIDER: is a key for it exported, or in server/.env, where
+# server/install.sh keeps it on a re-run? Not for openai, whose key it does not
+# take from there.
+_um_have_key_of() {
+  local k names=""
+  case "$1" in
+    anthropic) names="UM_ANTHROPIC_API_KEY ANTHROPIC_API_KEY" ;;
+    google)    names="UM_GOOGLE_API_KEY GOOGLE_API_KEY GEMINI_API_KEY" ;;
+  esac
+  for k in $names; do [[ -n "${!k:-}" || -n "$(_um_server_env "$k")" ]] && return 0; done
+  return 1
+}
+
 # A server install turns capture on (operator rulings 2026-10-14, recorded in
 # #384: the wizard
 # first, then --yes and flag installs too, so an AI agent driving the
@@ -505,6 +518,8 @@ if [[ $MODE == wizard ]]; then
   # 1 or path 2 (with openai selected) collects it.
   # shellcheck disable=SC2034  # read by wizard_menu_providers
   WIZARD_SAVED_OLLAMA_HOST=$(_um_server_env OLLAMA_HOST)
+  # shellcheck disable=SC2034  # read by wizard_collect_keys
+  WIZARD_SAVED_KEYS=$(for _p in anthropic google; do if _um_have_key_of "$_p"; then printf '%s ' "$_p"; fi; done)
   wizard_menu_providers
   # Ensure wizard-set vars are exported so sub-installers inherit them.
   # wizard_prompt already calls eval "export $var=..." since fix-5; these are
@@ -536,11 +551,6 @@ fi
 # What server/.env already has counts where server/install.sh keeps it on a
 # --yes re-run: the providers, and the Anthropic and Google keys. The OpenAI key
 # it takes from the environment only, so that one has to be exported.
-_um_have_key() { # <name>...: is any of these set, here or in server/.env?
-  local k
-  for k in "$@"; do [[ -n "${!k:-}" || -n "$(_um_server_env "$k")" ]] && return 0; done
-  return 1
-}
 if [[ $ASSUME_YES -eq 1 && $INSTALL_SERVER -eq 1 ]]; then
   _providers=$(for _p in UM_EMBEDDING_PROVIDER UM_SUMMARIZER_PROVIDER UM_FACTS_PROVIDER; do
     _v="${!_p:-$(_um_server_env "$_p")}"; printf '%s\n' "${_v:-openai}"
@@ -553,11 +563,11 @@ if [[ $ASSUME_YES -eq 1 && $INSTALL_SERVER -eq 1 ]]; then
           || _missing_keys+=("openai: set UM_OPENAI_API_KEY (or OPENAI_API_KEY)")
         ;;
       anthropic)
-        _um_have_key UM_ANTHROPIC_API_KEY ANTHROPIC_API_KEY \
+        _um_have_key_of anthropic \
           || _missing_keys+=("anthropic: set UM_ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY)")
         ;;
       google)
-        _um_have_key UM_GOOGLE_API_KEY GOOGLE_API_KEY GEMINI_API_KEY \
+        _um_have_key_of google \
           || _missing_keys+=("google: set UM_GOOGLE_API_KEY (or GOOGLE_API_KEY / GEMINI_API_KEY)")
         ;;
       ollama) : ;;  # local; no API key needed

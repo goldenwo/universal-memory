@@ -3488,7 +3488,19 @@ done
 assert_contains "TPV7 embeddings: names the way back" \
   "$(T="$TMPROOT/tpv7f"; _tpv_setup "$T"; echo UM_EMBEDDING_PROVIDER=ollama > "$T/server/.env"
      _tpv_run "$T" UM_EMBEDDING_PROVIDER=openai OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null || true)" \
-  "with UM_EMBEDDING_PROVIDER=ollama"
+  "with UM_EMBEDDING_PROVIDER=ollama."
+# The way back has to bring the pinned model too: the switch drops it from .env,
+# and the old provider's default model does not fit the stored memories either.
+T="$TMPROOT/tpv7g"; _tpv_setup "$T"
+printf '%s\n' MEM0_USER_ID=testuser UM_EMBEDDING_PROVIDER=ollama UM_EMBEDDING_MODEL=mxbai-embed-large > "$T/server/.env"
+TPV_OUT=$(_tpv_run "$T" UM_EMBEDDING_PROVIDER=openai OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null) || true
+assert_eq "TPV7 embeddings control: the switch drops the pin" "$(_tpv_env "$T" "UM_EMBEDDING_PROVIDER|UM_EMBEDDING_MODEL")" "UM_EMBEDDING_PROVIDER=openai  "
+TPV_BACK=$(sed -n 's/.*run this again with \(UM_EMBEDDING_PROVIDER=.*\)\./\1/p' <<< "$TPV_OUT")
+assert_eq "TPV7 embeddings: the way back names the model" "$TPV_BACK" "UM_EMBEDDING_PROVIDER=ollama UM_EMBEDDING_MODEL=mxbai-embed-large"
+# shellcheck disable=SC2086
+_tpv_run "$T" $TPV_BACK OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null >/dev/null || true
+assert_eq "TPV7 embeddings: and it works" "$(_tpv_env "$T" "UM_EMBEDDING_PROVIDER|UM_EMBEDDING_MODEL")" \
+  "UM_EMBEDDING_PROVIDER=ollama UM_EMBEDDING_MODEL=mxbai-embed-large "
 
 # The documented manual setup copies .env.example, whose defaults are for OpenAI
 # and whose OLLAMA_HOST used to be http://localhost:11434: never a choice, and

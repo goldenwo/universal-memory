@@ -432,6 +432,14 @@ printf '4\n\n2\n2\n2\n2\nsk-ant-wiz\nAIzaWiz\nY\n\n\nY\n' | _f5_run "$F5C" >/dev
 assert_eq "$(_f5_env "$F5C")" \
   "ANTHROPIC_API_KEY=sk-ant-wiz GOOGLE_API_KEY=AIzaWiz UM_EMBEDDING_PROVIDER=google UM_FACTS_PROVIDER=anthropic UM_SUMMARIZER_PROVIDER=anthropic " \
   "F5.T4: choice 2's providers and typed keys are in server/.env"
+# The same choices again: the keys are in server/.env and stay there, so nothing
+# asks for them. A key prompt would take the Y and fail on the answers after it.
+OUT=$(printf '4\n\n2\n2\n2\n2\nY\n\n\nB\n' | _f5_run "$F5C") && F5_RC=0 || F5_RC=$?
+assert_eq "$F5_RC" "0" "F5.T5: a re-run of choice 2 asks for no key server/.env has"
+assert_eq "$(grep -cE 'keeping the (anthropic|google) key in server/.env' <<< "$OUT")" "2" "F5.T5: and says whose keys it keeps"
+assert_eq "$(_f5_env "$F5C")" \
+  "ANTHROPIC_API_KEY=sk-ant-wiz GOOGLE_API_KEY=AIzaWiz UM_EMBEDDING_PROVIDER=google UM_FACTS_PROVIDER=anthropic UM_SUMMARIZER_PROVIDER=anthropic " \
+  "F5.T5: server/.env is unchanged"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
