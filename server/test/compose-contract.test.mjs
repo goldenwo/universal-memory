@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { relayEnds } from '../bin/ollama-relay.mjs';
 
 const SERVER_DIR = fileURLToPath(new URL('../', import.meta.url));
 const COMPOSE_PATH = path.join(SERVER_DIR, 'docker-compose.yml');
@@ -101,4 +102,60 @@ test('compose contract: the bundled qdrant sends no usage statistics', () => {
   // Qdrant reports usage to its makers unless told otherwise, and the README promises no
   // telemetry.
   assert.equal(compose?.services?.qdrant?.environment?.QDRANT__TELEMETRY_DISABLED, 'true');
+});
+
+// The Ollama relay (profile ollama-relay): on a native Linux engine the container cannot
+// reach an Ollama that listens on the host's 127.0.0.1, its default there. One half shares
+// the host's network, the other sits on the compose network under the name Docker Desktop
+// gives the host; install.sh turns the profile on.
+const relayHost = compose?.services?.['ollama-relay-host'];
+const relayNetwork = compose?.services?.['ollama-relay'];
+
+test('compose contract: the Ollama relay is off unless its profile is on', () => {
+  // A service without a profile starts everywhere, and compose pulls a service's image even
+  // at scale 0, so the profile is what keeps this out of every other install.
+  for (const [name, svc] of Object.entries({ 'ollama-relay-host': relayHost, 'ollama-relay': relayNetwork })) {
+    assert.ok(svc, `docker-compose.yml has no ${name} service`);
+    assert.deepEqual(svc.profiles, ['ollama-relay'], `${name} must carry the ollama-relay profile`);
+    assert.equal(svc.image, memoryServer.image, `${name} must run the image memory-server runs`);
+    assert.equal(svc.ports, undefined, `${name} must publish nothing on the host`);
+  }
+  assert.equal(memoryServer.network_mode, undefined, 'memory-server itself stays off the host network');
+});
+
+test('compose contract: only the host half is on the host network, and the two share one socket folder', () => {
+  assert.equal(relayHost.network_mode, 'host');
+  assert.equal(relayNetwork.network_mode, undefined);
+  assert.deepEqual(relayNetwork.networks?.default?.aliases, ['host.docker.internal']);
+  const socketDir = path.posix.dirname(relayEnds('host', { OLLAMA_HOST: 'http://host.docker.internal:11434' }).listen.path);
+  const socketMount = (svc) => svc.volumes.filter((v) => v.endsWith(`:${socketDir}`));
+  assert.equal(socketMount(relayHost).length, 1);
+  assert.deepEqual(socketMount(relayHost), socketMount(relayNetwork));
+});
+
+test('compose contract: each relay half runs the relay script with what it needs and no more', () => {
+  for (const [svc, half] of [[relayHost, 'host'], [relayNetwork, 'network']]) {
+    // From .env itself: in an `environment:` entry a shell's OLLAMA_HOST would win over it.
+    assert.ok([svc.env_file].flat().includes('.env'), `${half}: OLLAMA_HOST comes from .env`);
+    assert.equal(svc.environment, undefined);
+    const [program, script] = svc.entrypoint;
+    assert.equal(program, 'node');
+    assert.deepEqual(svc.command, [half]);
+    const mount = svc.volumes.map((v) => v.split(':')).find(([, target]) => target === script);
+    assert.ok(mount, `${half}: ${script} must be mounted, the image does not have it`);
+    assert.equal(mount[2], 'ro');
+    assert.ok(fs.existsSync(path.join(SERVER_DIR, mount[0])), `${mount[0]} does not exist`);
+    assert.deepEqual(
+      [svc.user, svc.cap_drop, svc.cap_add, svc.read_only], ['0:0', ['ALL'], ['DAC_OVERRIDE'], true],
+      `${half}: root for the socket folder docker creates, and nothing else of root's`,
+    );
+  }
+});
+
+test('compose contract: a local build runs the relay from the built image', () => {
+  const build = YAML.parse(fs.readFileSync(path.join(SERVER_DIR, 'docker-compose.build.yml'), 'utf8'));
+  for (const name of ['ollama-relay-host', 'ollama-relay']) {
+    assert.equal(build.services[name]?.image, build.services['memory-server'].image);
+    assert.deepEqual(build.services[name]?.build, build.services['memory-server'].build, `${name} without build: would be pulled`);
+  }
 });
