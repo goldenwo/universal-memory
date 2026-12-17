@@ -13,7 +13,7 @@ Self-hostable backend for the universal-memory system. Packaged as a single Dock
 ## Prerequisites
 
 - Docker Engine 20.10+ with Docker Compose v2
-- An OpenAI API key (for embeddings + extraction LLM), or another provider: the wizard (`installer/install.sh`) offers Anthropic, Google and a local Ollama, which needs no key. An Ollama on this machine can stay on its default `127.0.0.1` address.
+- An OpenAI API key (for embeddings + extraction LLM), or another provider: the wizard (`installer/install.sh`) offers Anthropic, Google and a local Ollama, which needs no key. An Ollama on this machine can stay on its default `127.0.0.1` address (with a hand-written `.env` on Linux, see `COMPOSE_PROFILES` in `.env.example`).
 - ~1 GB free disk for the Qdrant collection (grows with memory volume)
 
 ## Run it

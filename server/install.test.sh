@@ -3459,11 +3459,36 @@ for case in \
   assert_eq "TPV7 relay, $name: old containers removed, then the stack started" \
     "$(grep -oE ' rm -sf ollama-relay-host ollama-relay$| up -d$' "$T/docker.log" | tr '\n' ';')" " rm -sf ollama-relay-host ollama-relay; up -d;"
 done
-# An address edited into .env by hand is kept as it is, whatever it names.
-T="$TMPROOT/tpv7b"; _tpv_setup "$T"
-printf 'MEM0_USER_ID=testuser\nUM_FACTS_PROVIDER=ollama\nOLLAMA_HOST=http://172.17.0.1:11434\n' > "$T/server/.env"
-_tpv_run "$T" OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null >/dev/null || true
-assert_eq "TPV7: a hand-set address is kept, with no relay" "$(_tpv_env "$T" "OLLAMA_HOST|COMPOSE_PROFILES")" "OLLAMA_HOST=http://172.17.0.1:11434  "
+# An address edited into .env by hand is kept. One that names the container
+# itself cannot work there, so it is read as this machine, like an exported one.
+for case in \
+  "http://172.17.0.1:11434|OLLAMA_HOST=http://172.17.0.1:11434 " \
+  "http://127.0.0.1:11500|OLLAMA_HOST=http://host.docker.internal:11500 COMPOSE_PROFILES=ollama-relay"; do
+  IFS='|' read -r given want <<< "$case"
+  T="$TMPROOT/tpv7b"; rm -rf "$T"; _tpv_setup "$T"
+  printf '%s\n' MEM0_USER_ID=testuser UM_FACTS_PROVIDER=ollama "OLLAMA_HOST=$given" > "$T/server/.env"
+  _tpv_run "$T" OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null >/dev/null || true
+  assert_eq "TPV7: $given in .env" "$(_tpv_env "$T" "OLLAMA_HOST|COMPOSE_PROFILES")" "$want "
+done
+# Other embeddings do not fit the memories already stored, and the server then
+# refuses to start until they are reindexed. Said before that happens.
+# <provider in .env>|<exports>|<said: yes or no>; no .env at all for "none".
+for case in "|UM_EMBEDDING_PROVIDER=google|yes" "ollama|UM_EMBEDDING_PROVIDER=openai|yes" \
+            "|UM_EMBEDDING_PROVIDER=openai|no" "google||no" "openai|UM_FACTS_PROVIDER=google|no" \
+            "none|UM_EMBEDDING_PROVIDER=google|no"; do
+  IFS='|' read -r before exports want <<< "$case"
+  T="$TMPROOT/tpv7e"; rm -rf "$T"; _tpv_setup "$T"
+  [ "$before" = none ] || printf '%s\n' MEM0_USER_ID=testuser "UM_EMBEDDING_PROVIDER=$before" > "$T/server/.env"
+  # shellcheck disable=SC2086
+  TPV_OUT=$(_tpv_run "$T" $exports OPENAI_API_KEY=sk-testkey12345 GOOGLE_API_KEY=AIzaX -- --yes </dev/null) || true
+  assert_contains "TPV7 embeddings control: '$before' + '$exports' installs" "$TPV_OUT" "Server is healthy"
+  assert_eq "TPV7 embeddings: '$before' + '$exports' warns about a reindex" \
+    "$(grep -q 'will not start until they are reindexed' <<< "$TPV_OUT" && echo yes || echo no)" "$want"
+done
+assert_contains "TPV7 embeddings: names the way back" \
+  "$(T="$TMPROOT/tpv7f"; _tpv_setup "$T"; echo UM_EMBEDDING_PROVIDER=ollama > "$T/server/.env"
+     _tpv_run "$T" UM_EMBEDDING_PROVIDER=openai OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null || true)" \
+  "with UM_EMBEDDING_PROVIDER=ollama"
 
 # The documented manual setup copies .env.example, whose defaults are for OpenAI
 # and whose OLLAMA_HOST used to be http://localhost:11434: never a choice, and
@@ -3517,7 +3542,7 @@ assert_exit_nonzero "TPV10: a server that does not come up fails the install" "$
 assert_contains "TPV10: and the message names the Ollama address" "$TPV_OUT" \
   "The container looks for it at http://host.docker.internal:11434"
 assert_contains "TPV10: and the relay's log" "$TPV_OUT" "docker compose logs ollama-relay-host ollama-relay"
-assert_contains "TPV10: and that a first start downloads models" "$TPV_OUT" "still be downloading"
+assert_contains "TPV10: and that a first start downloads models" "$TPV_OUT" "If Ollama is still downloading"
 assert_not_contains "TPV10: an address that did not change is not announced" "$TPV_OUT" "Ollama address changed"
 T="$TMPROOT/tpv10b"; _tpv_setup "$T"
 TPV_RC=0

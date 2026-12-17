@@ -1390,6 +1390,16 @@ if _um_uses google; then _UM_PROVIDER_VARS+=(UM_GOOGLE_API_KEY GOOGLE_API_KEY GE
 # Again, now for the keys: [O]verwrite has no backup to carry them over from.
 _um_keep_from_env_file "${_UM_PROVIDER_VARS[@]}"
 
+# Vectors of one embedding model do not fit those of another, and the server
+# refuses to start on a mix (initMemoryWithGuard in mem0-mcp-http.mjs).
+if [ -f "$ENV_FILE" ]; then
+	_um_embed_before=$(_um_env_file_value UM_EMBEDDING_PROVIDER); _um_embed_before="${_um_embed_before:-openai}"
+	if [ "$_um_embed_before" != "${UM_EMBEDDING_PROVIDER:-openai}" ]; then
+		warn "Embeddings change from $_um_embed_before to ${UM_EMBEDDING_PROVIDER:-openai}. If this install already holds memories, the server will not start until they are reindexed; its log gives the command."
+		warn "  To leave embeddings as they were, run this again with UM_EMBEDDING_PROVIDER=$_um_embed_before."
+	fi
+fi
+
 # Set OLLAMA_HOST to the address the container uses for the Ollama at $1, which
 # is an address as seen from this machine: a URL, or Ollama's own syntax (no
 # scheme, port 11434 unless given, 0.0.0.0 for every interface). Another
@@ -1412,14 +1422,9 @@ _um_ollama_for_container() {
 _um_relay=0
 if _um_uses ollama; then
 	_um_ollama_before=$(_um_env_file_value OLLAMA_HOST)
-	# The address already in .env is the container's, so it is kept as it is. Not
-	# the old .env.example's default, though: nobody chose it, and it cannot work.
-	if [ -z "${OLLAMA_HOST:-}" ] && [ -n "$_um_ollama_before" ] \
-		&& [ "$_um_ollama_before" != "http://localhost:11434" ]; then
-		OLLAMA_HOST="$_um_ollama_before"
-	else
-		_um_ollama_for_container "${OLLAMA_HOST:-http://localhost:11434}"
-	fi
+	# The address already in .env is the container's. Read the same way, so that a
+	# localhost in there (the old .env.example's default) becomes one that works.
+	_um_ollama_for_container "${OLLAMA_HOST:-${_um_ollama_before:-http://localhost:11434}}"
 	# Docker Desktop answers host.docker.internal and reaches a program that
 	# listens only on 127.0.0.1. A native Linux engine does neither, and that is
 	# where Ollama listens by default, so there compose runs a relay
@@ -2144,7 +2149,7 @@ else
 		_compose logs --tail 50 memory-server 2>&1 | sed 's/^/[logs] /' || true
 		if _um_uses ollama; then
 			warn "This install uses Ollama. The container looks for it at $OLLAMA_HOST (OLLAMA_HOST in $ENV_FILE); check that Ollama is running."
-			warn "On a first start Ollama may still be downloading the models it did not have. The server goes on trying and comes up after that."
+			warn "If Ollama is still downloading a model for this first start, the server comes up by itself once that is done."
 			if [ "$_um_relay" = 1 ]; then warn "The connection to Ollama has a log of its own: $(_compose_hint 'logs ollama-relay-host ollama-relay')"; fi
 		fi
 		warn "Check logs with: $(_compose_hint 'logs memory-server')"
