@@ -3426,28 +3426,28 @@ TPV_OPENAI="UM_EMBEDDING_PROVIDER=openai UM_SUMMARIZER_PROVIDER=openai UM_FACTS_
 # shellcheck disable=SC2086
 _tpv_run "$T" $TPV_OPENAI OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null >/dev/null || true
 assert_eq "TPV7: back to OpenAI" "$(_tpv_env "$T" "UM_EMBEDDING_PROVIDER|UM_SUMMARIZER_PROVIDER|UM_FACTS_PROVIDER")" "$TPV_OPENAI "
-# The relay goes when it is not needed: ollama-relay leaves COMPOSE_PROFILES, the
-# operator's own profiles stay, and the two containers are removed, which neither
-# `up` nor `up --remove-orphans` does for a profile that was turned off. That
-# goes for every install without the relay: the run that took it out of .env may
-# have ended before it got to the containers (--skip-docker, a refused config).
-# <case>|<profiles before>|<exports>|<engine>|<profiles after>|<removes the relay: yes or no>
+# The relay goes when it is not needed: ollama-relay leaves COMPOSE_PROFILES and
+# the operator's own profiles stay. Every run removes its two containers before
+# `up`, which brings them back where the profile is on. `up` alone (with
+# --remove-orphans too) leaves them running when the profile was turned off, and
+# leaves them on the old bin/ollama-relay.mjs when only that file changed.
+# <case>|<profiles before>|<exports>|<engine>|<profiles after>
 TPV_OPENAI_RUN="$TPV_OPENAI OPENAI_API_KEY=sk-testkey12345"
 for case in \
-  "still on this machine|ollama-relay,mine||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine,ollama-relay|no" \
-  "Ollama moved to another machine|ollama-relay|OLLAMA_HOST=http://gpu-box:11434|Ubuntu 24.04.2 LTS||yes" \
-  "Ollama moved, own profile|mine,ollama-relay|OLLAMA_HOST=http://gpu-box:11434|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine|yes" \
-  "back to OpenAI|ollama-relay|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS||yes" \
-  "back to OpenAI, own profiles|a,ollama-relay,b|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,b|yes" \
-  "now on Docker Desktop|ollama-relay||Docker Desktop||yes" \
-  "back to OpenAI, spaces|\"ollama-relay, a\"|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a|yes" \
-  "back to OpenAI, listed twice|ollama-relay,ollama-relay|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS||yes" \
-  "added, spaces|\"a, b\"||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,b,ollama-relay|no" \
-  "still on this machine, spaces|\"a, ollama-relay\"||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,ollama-relay|no" \
-  "another project's profile in the shell|mine|COMPOSE_PROFILES=debug|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine,ollama-relay|no" \
-  "not in .env|mine|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine|yes" \
-  "not in .env, spaces|\"a, b\"|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=\"a, b\"|yes"; do
-  IFS='|' read -r name before exports engine after removes <<< "$case"
+  "still on this machine|ollama-relay,mine||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine,ollama-relay" \
+  "Ollama moved to another machine|ollama-relay|OLLAMA_HOST=http://gpu-box:11434|Ubuntu 24.04.2 LTS|" \
+  "Ollama moved, own profile|mine,ollama-relay|OLLAMA_HOST=http://gpu-box:11434|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine" \
+  "back to OpenAI|ollama-relay|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|" \
+  "back to OpenAI, own profiles|a,ollama-relay,b|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,b" \
+  "now on Docker Desktop|ollama-relay||Docker Desktop|" \
+  "back to OpenAI, spaces|\"ollama-relay, a\"|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a" \
+  "back to OpenAI, listed twice|ollama-relay,ollama-relay|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|" \
+  "added, spaces|\"a, b\"||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,b,ollama-relay" \
+  "still on this machine, spaces|\"a, ollama-relay\"||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,ollama-relay" \
+  "another project's profile in the shell|mine|COMPOSE_PROFILES=debug|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine,ollama-relay" \
+  "not in .env|mine|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine" \
+  "not in .env, spaces|\"a, b\"|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=\"a, b\""; do
+  IFS='|' read -r name before exports engine after <<< "$case"
   T="$TMPROOT/tpv7r"; rm -rf "$T"; _tpv_setup "$T" Linux "$engine"
   # shellcheck disable=SC2086
   printf '%s\n' MEM0_USER_ID=testuser $TPV_OLLAMA OLLAMA_HOST=http://host.docker.internal:11434 "COMPOSE_PROFILES=$before" > "$T/server/.env"
@@ -3456,8 +3456,8 @@ for case in \
   _tpv_run "$T" $exports -- --yes </dev/null > "$T/out" || TPV_RC=$?
   assert_exit_zero "TPV7 relay, $name: the re-run finishes" "$TPV_RC"
   assert_eq "TPV7 relay, $name: profiles" "$(_tpv_env "$T" COMPOSE_PROFILES)" "$after "
-  assert_eq "TPV7 relay, $name: containers removed" \
-    "$(grep -qE ' rm -sf ollama-relay-host ollama-relay$' "$T/docker.log" && echo yes || echo no)" "$removes"
+  assert_eq "TPV7 relay, $name: old containers removed, then the stack started" \
+    "$(grep -oE ' rm -sf ollama-relay-host ollama-relay$| up -d$' "$T/docker.log" | tr '\n' ';')" " rm -sf ollama-relay-host ollama-relay; up -d;"
 done
 # An address edited into .env by hand is kept as it is, whatever it names.
 T="$TMPROOT/tpv7b"; _tpv_setup "$T"
@@ -3516,6 +3516,8 @@ TPV_OUT=$(_tpv_run "$T" OPENAI_API_KEY=sk-testkey12345 FAKE_HEALTH_DOWN=1 _UM_HE
 assert_exit_nonzero "TPV10: a server that does not come up fails the install" "$TPV_RC"
 assert_contains "TPV10: and the message names the Ollama address" "$TPV_OUT" \
   "The container looks for it at http://host.docker.internal:11434"
+assert_contains "TPV10: and the relay's log" "$TPV_OUT" "docker compose logs ollama-relay-host ollama-relay"
+assert_contains "TPV10: and that a first start downloads models" "$TPV_OUT" "still be downloading"
 assert_not_contains "TPV10: an address that did not change is not announced" "$TPV_OUT" "Ollama address changed"
 T="$TMPROOT/tpv10b"; _tpv_setup "$T"
 TPV_RC=0

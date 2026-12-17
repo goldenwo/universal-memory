@@ -35,6 +35,8 @@ export function relayEnds(half, env) {
   throw new Error(`which half? Expected host or network, got "${half ?? ''}"`);
 }
 
+const show = (end) => end.path ?? `${end.host ?? ''}:${end.port}`;
+
 /**
  * Copy every connection made to `listen` to a new one made to `connect`.
  * @param {{listen: object, connect: object}} ends
@@ -46,6 +48,11 @@ export function startRelay({ listen, connect }) {
   // Half-open: the end of one direction must not cut off what the other still carries.
   return net.createServer({ allowHalfOpen: true }, (caller) => {
     const target = net.connect({ ...connect, allowHalfOpen: true });
+    let connected = false;
+    target.once('connect', () => { connected = true; });
+    target.on('error', (err) => {
+      if (!connected) console.error(`[ollama-relay] cannot reach ${show(connect)}: ${err.code}`);
+    });
     // When one side fails, pipeline closes both. Nothing to add: the caller sees it.
     pipeline(caller, target, () => {});
     pipeline(target, caller, () => {});
@@ -54,7 +61,6 @@ export function startRelay({ listen, connect }) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const ends = relayEnds(process.argv[2], process.env);
-  const show = (end) => end.path ?? `${end.host ?? ''}:${end.port}`;
   startRelay(ends).on('listening', () => console.log(`[ollama-relay] ${show(ends.listen)} -> ${show(ends.connect)}`));
   // Compose stops a container with SIGTERM; as PID 1, node would ignore it for 10 s.
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => process.exit(0));

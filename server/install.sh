@@ -2119,13 +2119,12 @@ else
 			warn "Could not run the config check (exit $_UM_ENVCHECK_RC); starting anyway — the health check below still guards it." ;;
 	esac
 
+	# `up` brings the relay back where its profile is on. On its own it would leave
+	# an old one running when the profile was turned off, or when only
+	# bin/ollama-relay.mjs changed, which is mounted.
+	_compose --profile ollama-relay rm -sf ollama-relay-host ollama-relay >/dev/null 2>&1 \
+		|| warn "Could not remove the Ollama relay containers of an earlier run. To do it by hand: $(_compose_hint '--profile ollama-relay rm -sf ollama-relay-host ollama-relay')"
 	_compose up -d 2>&1 | sed 's/^/[compose] /'
-	# Compose leaves the containers of a profile that was turned off running. Not
-	# only on the run that turned it off: that one may have ended before this line.
-	if [ "$_um_relay" = 0 ]; then
-		_compose --profile ollama-relay rm -sf ollama-relay-host ollama-relay >/dev/null 2>&1 \
-			|| warn "Could not check for Ollama relay containers this install does not use. To remove them: $(_compose_hint '--profile ollama-relay rm -sf ollama-relay-host ollama-relay')"
-	fi
 
 	# ─── Poll /health until ready ─────────────────────────────────────────────────
 	# _um_port(), not raw $MEM0_MCP_PORT: the variable is the HOST side of the
@@ -2143,7 +2142,11 @@ else
 		echo ""
 		echo "[install] --- memory-server logs (last 50 lines) ---"
 		_compose logs --tail 50 memory-server 2>&1 | sed 's/^/[logs] /' || true
-		if _um_uses ollama; then warn "This install uses Ollama. The container looks for it at $OLLAMA_HOST (OLLAMA_HOST in $ENV_FILE); check that Ollama is running."; fi
+		if _um_uses ollama; then
+			warn "This install uses Ollama. The container looks for it at $OLLAMA_HOST (OLLAMA_HOST in $ENV_FILE); check that Ollama is running."
+			warn "On a first start Ollama may still be downloading the models it did not have. The server goes on trying and comes up after that."
+			if [ "$_um_relay" = 1 ]; then warn "The connection to Ollama has a log of its own: $(_compose_hint 'logs ollama-relay-host ollama-relay')"; fi
+		fi
 		warn "Check logs with: $(_compose_hint 'logs memory-server')"
 		exit 1
 	fi

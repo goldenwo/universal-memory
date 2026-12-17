@@ -72,7 +72,8 @@ test('started as a program, a half says where it listens, accepts callers and st
   assert.equal(line.trim(), `[ollama-relay] :${port} -> /run/ollama-relay/ollama.sock`);
   const caller = net.connect(port, '127.0.0.1');
   caller.on('error', () => {}); // the other half is not there, so the caller is hung up on
-  await once(caller, 'connect');
+  const [problem] = await once(child.stderr.setEncoding('utf8'), 'data', { signal: AbortSignal.timeout(5000) });
+  assert.match(problem, /^\[ollama-relay\] cannot reach \/run\/ollama-relay\/ollama\.sock: E[A-Z]+\n$/);
   const exit = once(child, 'exit');
   child.kill('SIGTERM');
   const [code, signal] = await exit;
@@ -119,7 +120,10 @@ test('with Ollama down the caller gets an error, and the relay serves the next o
   const { port } = upstream.address();
   upstream.close(); upstream.closeAllConnections();
   await once(upstream, 'close');
+  // The caller sees the same reset whichever hop failed, so the relay's log has to name it.
+  const log = t.mock.method(console, 'error', () => {});
   await assert.rejects(fetch(url));
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments.join(' ')), [`[ollama-relay] cannot reach 127.0.0.1:${port}: ECONNREFUSED`]);
   const back = await listening(http.createServer((req, res) => res.end('back')).listen(port, '127.0.0.1'));
   t.after(() => { back.close(); back.closeAllConnections(); });
   assert.equal(await (await fetch(url)).text(), 'back');
@@ -129,6 +133,7 @@ test('a caller that gives up is hung up on at Ollama too, so it stops generating
   let dropped;
   const gone = new Promise((resolve) => { dropped = resolve; });
   const { url } = await relayTo(t, (req, res) => { res.write('tok'); res.on('close', dropped); });
+  const log = t.mock.method(console, 'error', () => {});
   const giveUp = new AbortController();
   const res = await fetch(url, { signal: giveUp.signal });
   await res.body.getReader().read();
