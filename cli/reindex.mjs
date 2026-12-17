@@ -120,11 +120,12 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { ProviderError } from '../server/lib/provider/errors.mjs';
 import { umAdd } from '../server/lib/add.mjs';
+import { expectedEmbeddingDim } from '../server/lib/embed.mjs';
 import { umGetAll, FULL_SCAN_LIMIT } from '../server/lib/mem0-read.mjs';
 import { parseFrontmatter } from '../server/lib/frontmatter.mjs';
 import { resolveHistoryDbPath } from '../server/lib/history-db-path.mjs';
 import { indexRecord } from '../server/lib/index-record.mjs';
-import { runPhase4Stamp, runPhase5Swap, runPhase6Verify } from './lib/swap.mjs';
+import { assertShapeHasDim, runPhase4Stamp, runPhase5Swap, runPhase6Verify } from './lib/swap.mjs';
 import { runPhase7Report } from './lib/archive.mjs';
 
 const SCHEMA_VERSION = 1;
@@ -296,6 +297,44 @@ async function probeServer(fetchFn, url) {
 }
 
 /**
+ * The vector size the rebuilt collection and its stamp will have: the server's own rule, so the
+ * server accepts the stamp at its next boot. A self-hosted model is measured with one probe
+ * embed. Refuses when the size cannot be known, before anything is re-embedded.
+ *
+ * @param {object} params
+ * @param {Record<string, string|undefined>} params.env
+ * @param {{ embedder: { embed: (text: string) => Promise<number[]> } }} params.memory
+ *   Any Memory built from `env`; only its embedder is used.
+ * @returns {Promise<number>}
+ */
+export async function resolveTargetDim({ env, memory }) {
+  const provider = env.UM_EMBEDDING_PROVIDER;
+  const model = env.UM_EMBEDDING_MODEL;
+  const dim = await expectedEmbeddingDim({
+    provider,
+    model,
+    measure: async () => {
+      try {
+        return (await memory.embedder.embed('_um_dim_probe'))?.length;
+      } catch (err) {
+        throw new Error(
+          `could not measure the vector size of ${provider}/${model}: ${err.message}. ` +
+          'Check that the provider is running and that UM_EMBEDDING_MODEL names an embedding model',
+          { cause: err },
+        );
+      }
+    },
+  });
+  if (dim === undefined) {
+    throw new Error(
+      `cannot tell the vector size of ${provider}/${model}; the server would refuse to start on the result. ` +
+      'Check UM_EMBEDDING_MODEL, or add the model to server/lib/pricing.mjs',
+    );
+  }
+  return dim;
+}
+
+/**
  * Phase 1 (validate) — see file header for the three gates.
  *
  * @param {object} params
@@ -306,6 +345,8 @@ async function probeServer(fetchFn, url) {
  *   `UM_EMBEDDING_PROVIDER`/`UM_EMBEDDING_MODEL`/`UM_VAULT_DIR`.
  * @param {{ priceFor: (provider: string, model: string) => { in: number, out: number, type: string, dim?: number } }} params.pricing
  *   Pricing module; `priceFor(provider, model)` shape matches `server/lib/pricing.mjs`.
+ * @param {number} [params.toDim]
+ *   Vector size of the new model, from `resolveTargetDim`. Omitted → the pricing entry's `dim`.
  * @param {string} [params.serverProbeUrl='http://localhost:6335']
  * @param {boolean} params.noServerProbe
  * @param {boolean} params.confirmInteractive
@@ -322,6 +363,7 @@ export async function runPhase1Validate({
   stamp,
   env,
   pricing,
+  toDim,
   serverProbeUrl = DEFAULT_SERVER_PROBE_URL,
   noServerProbe,
   confirmInteractive,
@@ -339,7 +381,7 @@ export async function runPhase1Validate({
   // provider+model equality. Dim is also recorded on the checkpoint for DE11's
   // swap phase.
   const toPrice = pricing.priceFor(toProvider, toModel);
-  const toShape = { provider: toProvider, model: toModel, dim: toPrice?.dim };
+  const toShape = { provider: toProvider, model: toModel, dim: toDim ?? toPrice?.dim };
 
   // No-op gate: stamp already matches env on (provider, model[, dim]). Refuse —
   // there is nothing to reindex.
@@ -1000,6 +1042,7 @@ export async function runReindex(opts) {
       io.stderr.write('[reindex] --resume passed but no checkpoint found; nothing to resume\n');
       return { exitCode: 1, message: 'no checkpoint to resume from' };
     }
+    assertShapeHasDim(state.to); // now, not at phase 4: everything is re-embedded in between
     io.stdout.write(`[reindex] resuming from checkpoint (phase_completed=${state.phase_completed})\n`);
   }
 
@@ -1015,6 +1058,7 @@ export async function runReindex(opts) {
       stamp: oldStamp,
       env,
       pricing,
+      toDim: await resolveTargetDim({ env, memory: oldMemory }),
       noServerProbe,
       // confirmInteractive=true means "operator pre-approved via --confirm,
       // skip the prompt" (per phase 1's JSDoc at line 305-307). Pass the
@@ -1034,10 +1078,20 @@ export async function runReindex(opts) {
   }
 
   // newMemory targets the new collection (state.target_collection).
-  const newMemory = await createMemoryInstance({
-    env,
-    collection: state.target_collection,
-  });
+  const newMemory = await createMemoryInstance({ env, collection: state.target_collection });
+  // Wait until mem0 has created the collection: phase 3 writes through its own client and can
+  // get there first. As in the server's warmup, this public call is also what surfaces an init
+  // error the constructor swallowed.
+  await newMemory.getAll({ filters: { user_id: '__warmup__' }, topK: 1 });
+  // The server opens the collection with this same config, so this is the size it will insist on.
+  const size = newMemory.config.vectorStore.config.dimension;
+  if (size !== state.to.dim) {
+    throw new Error(
+      `the new collection holds vectors of size ${size}, but the size recorded for ` +
+      `${state.to.provider}/${state.to.model} is ${state.to.dim}: the server would not start on it. ` +
+      'If the embedding model was changed since this reindex began, start over without --resume',
+    );
+  }
   const newStamp = createStampClient({ memory: newMemory });
   const vault = await createVaultAdapter({ vaultDir, oldMemory, userId });
 

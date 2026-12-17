@@ -9,6 +9,17 @@
 // The split was pure refactor — see git log for the v0.8 G2 history if a
 // behavioral question surfaces.
 
+import { isVectorSize } from '../../server/lib/embed.mjs';
+
+/** Refuses a `{ provider, model, dim }` without a usable size: the server would not start on its stamp. */
+export function assertShapeHasDim(shape) {
+  if (!isVectorSize(shape?.dim)) {
+    throw new Error(
+      `this checkpoint has no usable vector size (${JSON.stringify(shape?.dim)}), and the server would not start on a stamp without one; start over without --resume`,
+    );
+  }
+}
+
 /**
  * Phase 4 (stamp) — write the new embedding stamp into the NEW Qdrant
  * collection BEFORE the alias swap (spec §6.3, Round-4 Adv-1 ordering).
@@ -38,8 +49,9 @@
  *   captures the `collection` arg.
  * @param {string} params.targetCollection - The new sha8-derived collection name.
  * @param {object} params.newStampShape - `{ provider, model, dim }` for the new
- *   embedding model. Sourced from env+pricing in the production CLI; tests
- *   pass a literal.
+ *   embedding model. Sourced from env + `resolveTargetDim` in the production
+ *   CLI; tests pass a literal. Refused without a `dim`: the server would not
+ *   start on that stamp.
  * @param {object} [params.state] - Mutable checkpoint state (optional).
  * @param {{ write: (s: object) => Promise<void> }} [params.checkpoint] - Optional
  *   checkpoint client. When both `state` and `checkpoint` are present, the
@@ -54,6 +66,7 @@ export async function runPhase4Stamp({
   state,
   checkpoint,
 }) {
+  assertShapeHasDim(newStampShape);
   // Write the stamp into the NEW collection. Per spec §6.3 ordering, this
   // MUST complete before phase 5's alias swap so the new collection is
   // self-describing the moment readers can reach it.
