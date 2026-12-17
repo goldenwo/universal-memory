@@ -24,7 +24,8 @@ const BATCH = 100;
 const ALIAS_ATTEMPTS = 3;
 
 // UM's own records (the embedding stamp) are not entries.
-const NOT_SYSTEM = SYSTEM_METADATA_IDS.map((value) => ({ key: 'id', match: { value } }));
+const SYSTEM = SYSTEM_METADATA_IDS.map((value) => ({ key: 'id', match: { value } }));
+const ENTRIES = { must_not: SYSTEM };
 
 /** A refusal that already says everything; anything else gets the state of the move added. */
 class Refusal extends Error {}
@@ -62,7 +63,7 @@ export function createCollections(client, out) {
   /** Changes when an entry of `name` is added, removed or altered. */
   async function fingerprint(name) {
     const seen = [];
-    for await (const points of batches(name, { filter: { must_not: NOT_SYSTEM } })) {
+    for await (const points of batches(name, { filter: ENTRIES })) {
       for (const { id, payload } of points) {
         seen.push(`${id} ${JSON.stringify(Object.entries(payload ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)))}`);
       }
@@ -81,7 +82,12 @@ export function createCollections(client, out) {
   /** The number of entries in `name`, one user's when `userId` is given. */
   async function count(name, { userId } = {}) {
     const must = userId === undefined ? [] : [{ key: 'userId', match: { value: userId } }];
-    return (await client.count(name, { exact: true, filter: { must, must_not: NOT_SYSTEM } })).count;
+    return (await client.count(name, { exact: true, filter: { ...ENTRIES, must } })).count;
+  }
+
+  /** UM's own records in `name`: their payloads. */
+  async function systemRecords(name) {
+    return (await client.scroll(name, { limit: BATCH, filter: { should: SYSTEM }, with_payload: true })).points.map((p) => p.payload);
   }
 
   /** An empty collection set up like `source`, for vectors of `size` (omitted: the same size). */
@@ -101,8 +107,7 @@ export function createCollections(client, out) {
     for (const { name } of (await client.getCollections()).collections) {
       const rebuilt = name.startsWith(`${alias}_`) && /^[0-9a-f]{8}(_\d{17})?$/.test(name.slice(alias.length + 1));
       if (!rebuilt || aliases.some((a) => a.collection_name === name)) continue;
-      const { points } = await client.scroll(name, { limit: BATCH, filter: { must: NOT_SYSTEM }, with_payload: true });
-      if (points.some((p) => typeof p.payload?.stamp?.provider === 'string')) continue;
+      if ((await systemRecords(name)).some((r) => typeof r.stamp?.provider === 'string')) continue;
       out.write(`[reindex] removing ${name}, left unfinished by an earlier reindex\n`);
       await client.deleteCollection(name);
     }
@@ -116,12 +121,16 @@ export function createCollections(client, out) {
 
   /**
    * Whether the collection `name` is not the one that was copied to `saved`, but another that a
-   * server created in the gap. The original holds nearly all of its copy's entries.
+   * server created in the gap. A collection gets its stamp once and the copy has it too, so the
+   * time it was written tells. An original that no server ever stamped is told by its entries:
+   * it holds nearly all of its copy's.
    */
   async function isRecreated(name, saved) {
+    const [stamp] = await systemRecords(saved);
+    if (stamp) return (await systemRecords(name))[0]?.createdAt !== stamp.createdAt;
     let entries = 0;
     let present = 0;
-    for await (const points of batches(saved, { filter: { must_not: NOT_SYSTEM }, with_payload: false })) {
+    for await (const points of batches(saved, { filter: ENTRIES, with_payload: false })) {
       entries += points.length;
       present += (await client.retrieve(name, { ids: points.map((p) => p.id), with_payload: false })).length;
     }
@@ -136,7 +145,7 @@ export function createCollections(client, out) {
   }
 
   /** Copies the collection `name` to `savedAs`, checks the copy, then deletes `name`. */
-  async function setAside(name, savedAs, expected) {
+  async function setAside(name, savedAs, expected, target) {
     if (await exists(savedAs) && await fingerprint(savedAs) === expected && await isRecreated(name, savedAs)) {
       const entries = await count(name);
       if (entries > 0) {
@@ -146,24 +155,28 @@ export function createCollections(client, out) {
         );
       }
     } else {
-      await requireUnchanged(name, expected);
+      await requireUnchanged(name, expected, [target]);
       if (!await exists(savedAs)) await createLike(name, savedAs);
       for await (const points of batches(name, { with_vector: true })) {
         await client.upsert(savedAs, { wait: true, points: points.map(({ id, vector, payload }) => ({ id, vector, payload })) });
       }
       if (await fingerprint(savedAs) !== expected) throw new Error(`${savedAs} is not a true copy of ${name}`);
       // Again, right before the delete: the copying took time.
-      await requireUnchanged(name, expected);
+      await requireUnchanged(name, expected, [savedAs, target]);
     }
     await client.deleteCollection(name);
   }
 
-  /** Refuses when the entries in `name` are not the ones the run started from. */
-  async function requireUnchanged(name, expected) {
+  /**
+   * Refuses when the entries in `name` are not the ones the run started from. `unused` are the
+   * collections this run made, which the next one does not clean up.
+   */
+  async function requireUnchanged(name, expected, unused = []) {
     if (await fingerprint(name) === expected) return;
     throw new Refusal(
       `the entries in ${name} changed after this reindex read them, so the rebuilt collection is out of date; ${name} is still in use. ` +
-      'Stop the server, keep it stopped, and run again without --resume',
+      'Stop the server, keep it stopped, and run again without --resume' +
+      (unused.length > 0 ? `. Not in use, so you can delete them in Qdrant: ${unused.join(', ')}` : ''),
     );
   }
 
@@ -181,9 +194,9 @@ export function createCollections(client, out) {
       if (now.collection === collection) return await exists(savedAs) ? savedAs : null;
       let oldEntries = now.collection ?? savedAs;
       try {
-        if (now.kind === 'alias') await requireUnchanged(alias, expected);
+        if (now.kind === 'alias') await requireUnchanged(alias, expected, [collection]);
         if (now.kind === 'collection') {
-          await setAside(alias, savedAs, expected);
+          await setAside(alias, savedAs, expected, collection);
           oldEntries = savedAs;
         }
         await client.updateCollectionAliases({

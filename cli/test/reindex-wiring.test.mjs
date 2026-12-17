@@ -12,7 +12,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -70,7 +70,7 @@ const stampsIn = (found) => found.filter((p) => p.payload.id === STAMP_ID).map((
 const entriesIn = (found) => found.filter((p) => p.payload.id !== STAMP_ID);
 
 /** An install as the server leaves it: a plain collection under the public name, and a vault. */
-async function install({ facts = FACTS, model = 'nomic-embed-text' } = {}) {
+async function install({ facts = FACTS, model = 'nomic-embed-text', stamped = true } = {}) {
   const name = `um_reindex_${randomBytes(4).toString('hex')}`;
   names.push(name);
   qdrant.intercept = null;
@@ -81,7 +81,7 @@ async function install({ facts = FACTS, model = 'nomic-embed-text' } = {}) {
     memory: { config: { vectorStore: { config: { host: qdrant.host, port: qdrant.port, collectionName: name } } } },
     _embedProviderOverride: { embed: async (text) => ({ vector: vectorFor(text, size), usage: {} }) },
   };
-  await writeStamp({ ...common, collection: name, stamp: { provider: 'ollama', model, dim: size } });
+  if (stamped) await writeStamp({ ...common, collection: name, stamp: { provider: 'ollama', model, dim: size } });
   await mkdir(path.join(vaultDir, 'authored'), { recursive: true });
   for (const [id, [title, body]] of Object.entries(DOCS)) {
     const text = `---\ntype: note\nid: ${id}\ntitle: ${title}\nvalid_from: 2026-01-02\n---\n\n${body}\n`;
@@ -92,7 +92,7 @@ async function install({ facts = FACTS, model = 'nomic-embed-text' } = {}) {
   // As memory_add stores one: the server adds its own fields (surfaces, dedupCount, status, ...).
   for (const text of facts) await umAdd({ ...common, text, metadata: { project: 'p' }, userId: USER, infer: false, surface: 'mcp' });
   const before = await points(name);
-  assert.equal(before.length, 1 + Object.keys(DOCS).length + facts.length, 'the seed is complete');
+  assert.equal(before.length, (stamped ? 1 : 0) + Object.keys(DOCS).length + facts.length, 'the seed is complete');
   return { name, vaultDir, before, checkpoint: path.join(vaultDir, 'checkpoint.json') };
 }
 
@@ -273,10 +273,10 @@ const failOnce = (matches) => {
 // The one moment without a collection or an alias under the public name.
 const breakFirstAlias = (instead) => {
   let broken = false;
-  qdrant.intercept = async (method, url) => {
+  qdrant.intercept = async (method, url, body) => {
     if (broken || method !== 'POST' || url !== '/collections/aliases') return undefined;
     broken = true;
-    return instead();
+    return instead(body);
   };
 };
 
@@ -304,14 +304,14 @@ test('a run that dies after removing the old collection loses nothing, and --res
 // Only UM's stamp in it, as a server leaves a collection it has just created.
 async function serverCreatesCollection(inst, model) {
   await createCollection(inst.name, MODELS[model]);
-  await putPoint(inst.name, { id: 1, vector: vectorFor('stamp', MODELS[model]), payload: { id: STAMP_ID, userId: '_um_system', stamp: { provider: 'ollama', model, dim: MODELS[model] } } });
+  await putPoint(inst.name, { id: 1, vector: vectorFor('stamp', MODELS[model]), payload: { id: STAMP_ID, userId: '_um_system', createdAt: new Date().toISOString(), stamp: { provider: 'ollama', model, dim: MODELS[model] } } });
 }
 const putPoint = (collection, point) => qdrant.call('PUT', `/collections/${collection}/points?wait=true`, { points: [point] });
 const storedLater = (model) => ({ id: LATER, vector: vectorFor('a later fact', MODELS[model]), payload: { data: 'a later fact', userId: USER, hash: 'h', surfaces: ['mcp'] } });
 
-for (const model of ['nomic-embed-text', 'all-minilm']) {
-  test(`after a server on ${model} filled the gap with an empty collection, a fresh run is refused and --resume finishes`, async () => {
-    const inst = await install();
+for (const [model, stamped] of [['nomic-embed-text', true], ['all-minilm', true], ['nomic-embed-text', false]]) {
+  test(`after a server on ${model} filled the gap with an empty collection, a fresh run is refused and --resume finishes${stamped ? '' : ' (an original that was never stamped)'}`, async () => {
+    const inst = await install({ stamped });
     breakFirstAlias(stopped);
     assert.equal((await reindex(inst)).code, 1);
     await serverCreatesCollection(inst, model);
@@ -378,8 +378,60 @@ test('a write that lands while the old collection is being copied stops the run,
   assert.equal(written, true);
   assert.equal(code, 1);
   assert.match(out, /changed.*server/s);
+  for (const left of (await collectionsOf(inst.name)).filter((n) => n !== inst.name)) assert.ok(out.includes(left), `it names ${left}, which nothing uses: ${out}`);
   assert.equal(await aliasTarget(inst.name), undefined);
   assert.ok((await points(inst.name)).some((p) => p.id === LATER), 'the new point is still in use');
+});
+
+test('the copy a refused run left behind is not taken for an interrupted move, however much was stored since', async () => {
+  const inst = await install();
+  let written = false;
+  qdrant.intercept = async (method, url) => {
+    if (written || method !== 'PUT' || !/_before_reindex_\d+\/points$/.test(url)) return undefined;
+    written = true;
+    await putPoint(inst.name, storedLater('nomic-embed-text'));
+    return undefined;
+  };
+  assert.equal((await reindex(inst)).code, 1);
+  // Days of use: both docs re-indexed (a new id each time), one fact forgotten. One of the copy's four ids is left.
+  const gone = inst.before.filter((p) => p.payload.type === 'note' || p.payload.data === FACTS[0]);
+  await qdrant.call('POST', `/collections/${inst.name}/points/delete?wait=true`, { points: gone.map((p) => p.id) });
+  for (const doc of gone.filter((p) => p.payload.type === 'note')) await putPoint(inst.name, { ...doc, id: randomUUID() });
+
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 0, out);
+  assert.deepEqual(entriesIn(await points(inst.name)).map((p) => p.payload.data).filter((d) => [...FACTS, 'a later fact'].includes(d)).sort(),
+    [FACTS[1], 'a later fact'].sort());
+});
+
+test('a collection a server created in the gap is recognised even after the same facts were stored again', async () => {
+  // A fact's id follows from its text, so most of the copy's ids can be back while one fact is not.
+  const facts = [...FACTS, 'The spare key hangs by the door.', 'The printer is on the second floor.', 'Lunch is at noon.'];
+  const inst = await install({ facts });
+  breakFirstAlias(stopped);
+  assert.equal((await reindex(inst)).code, 1);
+  await serverCreatesCollection(inst, 'nomic-embed-text');
+  for (const p of inst.before.filter((q) => facts.slice(1).includes(q.payload.data))) await putPoint(inst.name, p);
+
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 1, 'a fresh run would leave the first fact behind');
+  assert.ok(out.includes(await savedCopy(inst)), out);
+});
+
+test('a run that dies right after the alias moved is finished by --resume, also when the server stored more since', async () => {
+  const inst = await install();
+  breakFirstAlias(async (body) => {
+    await qdrant.call('POST', '/collections/aliases', JSON.parse(body));
+    return stopped();
+  });
+  assert.equal((await reindex(inst)).code, 1);
+  assert.ok(await aliasTarget(inst.name), 'the alias did move');
+  await putPoint(inst.name, storedLater('all-minilm'));
+
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 0, out);
+  assert.ok(out.includes(await savedCopy(inst)), `the report names the old collection: ${out}`);
+  assert.equal(entriesIn(await points(inst.name)).length, 5);
 });
 
 test('a write that lands during a later reindex stops it, with the alias where it was', async () => {

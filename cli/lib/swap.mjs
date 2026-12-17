@@ -102,7 +102,7 @@ export async function runPhase4Stamp({
  * `state.old_collection` for the report; removing it is left to the operator.
  *
  * @param {object} params
- * @param {{ updateAlias: (args: { alias: string, collection: string, savedAs?: string, expected?: string }) => Promise<string|null|void>, count?: (name: string) => Promise<number> }} params.qdrant
+ * @param {{ updateAlias: (args: { alias: string, collection: string, savedAs?: string, expected?: string }) => Promise<string|null|void>, resolve?: (name: string) => Promise<{ collection: string|null }>, count?: (name: string) => Promise<number> }} params.qdrant
  *   `createCollections(...)` from cli/lib/collections.mjs.
  * @param {string} params.alias - Public alias name (e.g. `'memories'`).
  * @param {string} params.targetCollection - The new collection name to point at.
@@ -137,12 +137,14 @@ export async function runPhase5Swap({
     );
   }
 
-  if (expectedCount !== undefined) {
+  // Not once the alias is there: a server may have stored more since.
+  if (expectedCount !== undefined && (await qdrant.resolve(alias)).collection !== targetCollection) {
     const held = await qdrant.count(targetCollection);
     if (held !== expectedCount) {
       throw new Error(
         `refusing alias swap: ${targetCollection} holds ${held} entries, expected ${expectedCount}; ` +
-        `${alias} is unchanged. Run again without --resume to rebuild from the start`,
+        `${alias} is unchanged. Run again without --resume to rebuild from the start. ` +
+        `${targetCollection} is not in use, so you can delete it in Qdrant`,
       );
     }
   }

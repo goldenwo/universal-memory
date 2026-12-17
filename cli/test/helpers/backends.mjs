@@ -70,7 +70,8 @@ function holds(point, condition) {
   throw new Error(`filter condition not supported here: ${JSON.stringify(condition)}`);
 }
 const passes = (point, filter) =>
-  (filter?.must ?? []).every((c) => holds(point, c)) && !(filter?.must_not ?? []).some((c) => holds(point, c));
+  (filter?.must ?? []).every((c) => holds(point, c)) && !(filter?.must_not ?? []).some((c) => holds(point, c)) &&
+  (!filter?.should?.length || filter.should.some((c) => holds(point, c)));
 
 const cosine = (a, b) => {
   const dot = (x, y) => x.reduce((n, v, i) => n + v * y[i], 0);
