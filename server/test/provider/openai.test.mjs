@@ -62,6 +62,7 @@ test('embedderConfig states the configured model\'s own vector size', () => {
   // Every existing collection was made at this size.
   assert.equal(dims({ UM_EMBEDDING_MODEL: 'text-embedding-3-small' }), 1536);
   assert.equal(dims({ UM_EMBEDDING_MODEL: '' }), 1536);
+  assert.equal(openai.embedderConfig({ UM_EMBEDDING_MODEL: '' }).config.model, 'text-embedding-3-small');
   assert.equal(dims({}), 1536);
 });
 

@@ -128,6 +128,7 @@ test('embedderConfig states the configured model\'s own vector size', () => {
   assert.equal(dims({ UM_EMBEDDING_MODEL: 'text-embedding-004' }), 768);
   assert.equal(dims({ UM_EMBEDDING_MODEL: 'gemini-embedding-2' }), 3072);
   assert.equal(dims({}), 3072);
+  assert.equal(google.embedderConfig({ UM_EMBEDDING_MODEL: '' }).config.model, 'gemini-embedding-2');
 });
 
 test('embedderConfig always states a size: without one mem0 measures it with a paid call', (t) => {
