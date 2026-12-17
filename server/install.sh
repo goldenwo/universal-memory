@@ -536,7 +536,7 @@ if [ "${1:-}" = "--verify" ]; then
   }
   _ev_need openai    "UM_OPENAI_API_KEY/OPENAI_API_KEY"       "${UM_OPENAI_API_KEY:-${OPENAI_API_KEY:-}}"
   _ev_need anthropic "UM_ANTHROPIC_API_KEY/ANTHROPIC_API_KEY" "${UM_ANTHROPIC_API_KEY:-${ANTHROPIC_API_KEY:-}}"
-  _ev_need google    "UM_GOOGLE_API_KEY/GOOGLE_API_KEY"       "${UM_GOOGLE_API_KEY:-${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}}"
+  _ev_need google    "UM_GOOGLE_API_KEY/GOOGLE_API_KEY/GEMINI_API_KEY" "${UM_GOOGLE_API_KEY:-${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}}"
   if [ "$_ev_ok" = "1" ]; then
     _vpass "env-vars" "UM_VAULT_DIR$_ev_keys"
   else
@@ -1380,9 +1380,12 @@ prompt() {
 # ─── Model providers ─────────────────────────────────────────────────────────
 # The container's configuration is .env, so whatever the wizard or the caller
 # exported has to be written there. _UM_PROVIDER_VARS names the settings the
-# writer adds: the provider of each surface, and what the chosen ones need. An
-# export wins over .env; a provider nobody chose adds nothing (Claude Code users
-# export ANTHROPIC_API_KEY, Ollama users OLLAMA_HOST).
+# writer adds to its fixed list, and the carry-over of other keys then skips: the
+# provider of each surface, what the chosen ones need, and COMPOSE_PROFILES when
+# the Ollama relay is in it or was. An export wins over .env, except for
+# COMPOSE_PROFILES. A provider nobody chose adds nothing (Claude Code users export
+# ANTHROPIC_API_KEY, Ollama users OLLAMA_HOST). The key names are the server's
+# (`requires` in lib/provider/*.mjs; test/lint/installer-key-names.test.mjs).
 _UM_PROVIDER_VARS=(UM_EMBEDDING_PROVIDER UM_SUMMARIZER_PROVIDER UM_FACTS_PROVIDER)
 _um_keep_from_env_file "${_UM_PROVIDER_VARS[@]}"
 if _um_uses anthropic; then _UM_PROVIDER_VARS+=(UM_ANTHROPIC_API_KEY ANTHROPIC_API_KEY); fi
@@ -1898,7 +1901,8 @@ if [ -n "${BACKUP:-}" ] && [ -f "$BACKUP" ]; then
 					[ -z "$_last" ] || warn "Not carried over: $_k=$_last was a model of $_v, and $_p is now ${!_p:-openai}. Its default model is used."
 					continue
 				fi ;;
-			# Not in the new file because ollama-relay was all it held.
+			# Not in the new file because ollama-relay was all it held, and the
+			# "Model providers" part above took that out.
 			COMPOSE_PROFILES) [ "$_um_had_relay" = 0 ] || continue ;;
 		esac
 		_last=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${_k}[[:space:]]*=" "$BACKUP" | tail -1)
