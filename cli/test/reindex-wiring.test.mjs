@@ -341,6 +341,19 @@ for (const [model, stamped] of [['nomic-embed-text', true], ['all-minilm', true]
   });
 }
 
+test('an install without any entry that stopped in the gap is finished by --resume, after a server filled it', async () => {
+  const inst = await install({ facts: [] });
+  await qdrant.call('POST', `/collections/${inst.name}/points/delete?wait=true`, { points: entriesIn(inst.before).map((p) => p.id) });
+  await rm(path.join(inst.vaultDir, 'authored'), { recursive: true });
+  breakFirstAlias(stopped);
+  assert.equal((await reindex(inst)).code, 1);
+  await serverCreatesCollection(inst, 'all-minilm');
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 0, out);
+  assert.equal(await sizeOf(inst.name), MODELS['all-minilm']);
+  assert.equal((await points(await savedCopy(inst))).length, 1, 'the copy holds the stamp of the original only');
+});
+
 test('entries written to the collection a server created in the gap are never dropped', async () => {
   const inst = await install();
   breakFirstAlias(stopped);

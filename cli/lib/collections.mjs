@@ -194,7 +194,7 @@ export function createCollections(client, out) {
   async function setAside(name, savedAs, expected, target) {
     const { kind } = await resolve(name);
     const moved = await movedTo(name);
-    if (moved !== null && (kind === 'missing' || await fingerprint(name) !== expected)) {
+    if (moved !== null && (moved.sure || await fingerprint(name) !== expected)) {
       const { saved, sure } = moved;
       // Another run may have removed the original, after a server stored more in it.
       const complete = await fingerprint(saved) === expected;
