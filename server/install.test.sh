@@ -3346,6 +3346,14 @@ _tpv_run "$T" UM_EMBEDDING_PROVIDER=google UM_SUMMARIZER_PROVIDER=anthropic UM_F
   UM_ANTHROPIC_API_KEY=sk-ant-um GEMINI_API_KEY=AIzaGem -- --yes </dev/null >/dev/null || true
 assert_eq "TPV4: UM_ANTHROPIC_API_KEY and GEMINI_API_KEY are written under their own names" \
   "$(_tpv_env "$T" "UM_ANTHROPIC_API_KEY|GEMINI_API_KEY")" "UM_ANTHROPIC_API_KEY=sk-ant-um GEMINI_API_KEY=AIzaGem "
+# [O]verwrite makes no backup to carry keys over from, and nothing asks for these.
+for answer in B O; do
+  TPV_RC=0; printf '%s\n' "$answer" | _tpv_run "$T" > "$T/rerun.out" || TPV_RC=$?
+  assert_exit_zero "TPV4 re-run [$answer]: finishes" "$TPV_RC"
+  assert_eq "TPV4 re-run [$answer]: a kept provider keeps its key" \
+    "$(_tpv_env "$T" "UM_EMBEDDING_PROVIDER|UM_FACTS_PROVIDER|UM_ANTHROPIC_API_KEY|GEMINI_API_KEY")" \
+    "UM_EMBEDDING_PROVIDER=google UM_FACTS_PROVIDER=anthropic UM_ANTHROPIC_API_KEY=sk-ant-um GEMINI_API_KEY=AIzaGem "
+done
 
 echo ""
 echo "=== TPV5: settings of a provider nobody chose stay out of .env ==="
@@ -3400,6 +3408,32 @@ TPV_OPENAI="UM_EMBEDDING_PROVIDER=openai UM_SUMMARIZER_PROVIDER=openai UM_FACTS_
 # shellcheck disable=SC2086
 _tpv_run "$T" $TPV_OPENAI OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null >/dev/null || true
 assert_eq "TPV7: back to OpenAI" "$(_tpv_env "$T" "UM_EMBEDDING_PROVIDER|UM_SUMMARIZER_PROVIDER|UM_FACTS_PROVIDER")" "$TPV_OPENAI "
+# The relay goes when it is not needed: ollama-relay leaves COMPOSE_PROFILES, the
+# operator's own profiles stay, and the two containers are removed, which neither
+# `up` nor `up --remove-orphans` does for a profile that was turned off.
+# <case>|<profiles before>|<exports>|<engine>|<profiles after>|<removes the relay: yes or no>
+TPV_OPENAI_RUN="$TPV_OPENAI OPENAI_API_KEY=sk-testkey12345"
+for case in \
+  "still on this machine|ollama-relay,mine||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=ollama-relay,mine|no" \
+  "Ollama moved to another machine|ollama-relay|OLLAMA_HOST=http://gpu-box:11434|Ubuntu 24.04.2 LTS||yes" \
+  "Ollama moved, own profile|mine,ollama-relay|OLLAMA_HOST=http://gpu-box:11434|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine|yes" \
+  "back to OpenAI|ollama-relay|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS||yes" \
+  "back to OpenAI, own profiles|a,ollama-relay,b|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,b|yes" \
+  "now on Docker Desktop|ollama-relay||Docker Desktop||yes" \
+  "never had it|mine|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine|no" \
+  "never had it, spaces|\"a, b\"|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=\"a, b\"|no"; do
+  IFS='|' read -r name before exports engine after removes <<< "$case"
+  T="$TMPROOT/tpv7r"; rm -rf "$T"; _tpv_setup "$T" Linux "$engine"
+  # shellcheck disable=SC2086
+  printf '%s\n' MEM0_USER_ID=testuser $TPV_OLLAMA OLLAMA_HOST=http://host.docker.internal:11434 "COMPOSE_PROFILES=$before" > "$T/server/.env"
+  TPV_RC=0
+  # shellcheck disable=SC2086
+  _tpv_run "$T" $exports -- --yes </dev/null > "$T/out" || TPV_RC=$?
+  assert_exit_zero "TPV7 relay, $name: the re-run finishes" "$TPV_RC"
+  assert_eq "TPV7 relay, $name: profiles" "$(_tpv_env "$T" COMPOSE_PROFILES)" "$after "
+  assert_eq "TPV7 relay, $name: containers removed" \
+    "$(grep -qE ' rm -sf ollama-relay-host ollama-relay$' "$T/docker.log" && echo yes || echo no)" "$removes"
+done
 # An address edited into .env by hand is kept as it is, whatever it names.
 T="$TMPROOT/tpv7b"; _tpv_setup "$T"
 printf 'MEM0_USER_ID=testuser\nUM_FACTS_PROVIDER=ollama\nOLLAMA_HOST=http://172.17.0.1:11434\n' > "$T/server/.env"
@@ -3409,13 +3443,18 @@ assert_eq "TPV7: a hand-set address is kept, with no relay" "$(_tpv_env "$T" "OL
 # The documented manual setup copies .env.example, whose defaults are for OpenAI
 # and whose OLLAMA_HOST used to be http://localhost:11434: never a choice, and
 # never right inside the container.
-T="$TMPROOT/tpv7c"; _tpv_setup "$T"
-sed 's|^OLLAMA_HOST=.*|OLLAMA_HOST=http://localhost:11434|' "$SCRIPT_DIR/.env.example" > "$T/server/.env"
-assert_contains "TPV7 control: the example pins an OpenAI model" "$(_tpv_env "$T" UM_FACTS_MODEL)" "gpt-"
-# shellcheck disable=SC2086
-_tpv_run "$T" $TPV_OLLAMA -- --yes </dev/null >/dev/null || true
-assert_eq "TPV7: choosing Ollama over a copied .env.example" "$(_tpv_env "$T" "$TPV_KEYS|UM_EMBEDDING_MODEL|UM_FACTS_MODEL")" \
-  "$TPV_OLLAMA OLLAMA_HOST=http://host.docker.internal:11434 COMPOSE_PROFILES=ollama-relay   "
+for example in old new; do
+  T="$TMPROOT/tpv7c-$example"; _tpv_setup "$T"
+  cp "$SCRIPT_DIR/.env.example" "$T/server/.env"
+  if [ "$example" = old ]; then
+    sed 's|^OLLAMA_HOST=.*|OLLAMA_HOST=http://localhost:11434|' "$SCRIPT_DIR/.env.example" > "$T/server/.env"
+  fi
+  assert_contains "TPV7 control: the $example example pins an OpenAI model" "$(_tpv_env "$T" UM_FACTS_MODEL)" "gpt-"
+  # shellcheck disable=SC2086
+  _tpv_run "$T" $TPV_OLLAMA -- --yes </dev/null >/dev/null || true
+  assert_eq "TPV7: choosing Ollama over a copied .env.example ($example)" "$(_tpv_env "$T" "$TPV_KEYS|UM_EMBEDDING_MODEL|UM_FACTS_MODEL")" \
+    "$TPV_OLLAMA OLLAMA_HOST=http://host.docker.internal:11434 COMPOSE_PROFILES=ollama-relay   "
+done
 
 echo ""
 echo "=== TPV8: a provider setting with whitespace is refused ==="

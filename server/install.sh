@@ -1387,13 +1387,14 @@ _UM_PROVIDER_VARS=(UM_EMBEDDING_PROVIDER UM_SUMMARIZER_PROVIDER UM_FACTS_PROVIDE
 _um_keep_from_env_file "${_UM_PROVIDER_VARS[@]}"
 if _um_uses anthropic; then _UM_PROVIDER_VARS+=(UM_ANTHROPIC_API_KEY ANTHROPIC_API_KEY); fi
 if _um_uses google; then _UM_PROVIDER_VARS+=(UM_GOOGLE_API_KEY GOOGLE_API_KEY GEMINI_API_KEY); fi
+# Again, now for the keys: [O]verwrite has no backup to carry them over from.
+_um_keep_from_env_file "${_UM_PROVIDER_VARS[@]}"
 
 # Set OLLAMA_HOST to the address the container uses for the Ollama at $1, which
 # is an address as seen from this machine: a URL, or Ollama's own syntax (no
 # scheme, port 11434 unless given, 0.0.0.0 for every interface). Another
 # machine's address is the same from both. This machine's own has to name the
-# host instead, because localhost in there is the container. Returns 0 when it
-# named the host.
+# host instead, because localhost in there is the container.
 _um_ollama_for_container() {
 	local _u="${1%/}"
 	case "$_u" in
@@ -1403,40 +1404,49 @@ _um_ollama_for_container() {
 	esac
 	OLLAMA_HOST="$_u"
 	local _re='^(https?://)(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|host\.docker\.internal)(:[0-9]+)?(/.*)?$'
-	[[ "$_u" =~ $_re ]] || return 1
+	[[ "$_u" =~ $_re ]] || return 0
 	OLLAMA_HOST="${BASH_REMATCH[1]}host.docker.internal${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
 }
 
+_um_relay=0
 if _um_uses ollama; then
 	_um_ollama_before=$(_um_env_file_value OLLAMA_HOST)
-	_um_profiles=$(_um_env_file_value COMPOSE_PROFILES)
 	# The address already in .env is the container's, so it is kept as it is. Not
 	# the old .env.example's default, though: nobody chose it, and it cannot work.
 	if [ -z "${OLLAMA_HOST:-}" ] && [ -n "$_um_ollama_before" ] \
 		&& [ "$_um_ollama_before" != "http://localhost:11434" ]; then
 		OLLAMA_HOST="$_um_ollama_before"
-	elif _um_ollama_for_container "${OLLAMA_HOST:-http://localhost:11434}"; then
-		# Docker Desktop answers host.docker.internal and reaches a program that
-		# listens only on 127.0.0.1. A native Linux engine does neither, and that is
-		# where Ollama listens by default, so there compose runs a relay
-		# (docker-compose.yml, ollama-relay-host).
-		if [ "$(uname -s)" = "Linux" ] \
-			&& [ "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)" != "Docker Desktop" ]; then
-			case ",$_um_profiles," in
-				*,ollama-relay,*) ;;
-				*) _um_profiles="${_um_profiles:+$_um_profiles,}ollama-relay" ;;
-			esac
-		fi
+	else
+		_um_ollama_for_container "${OLLAMA_HOST:-http://localhost:11434}"
+	fi
+	# Docker Desktop answers host.docker.internal and reaches a program that
+	# listens only on 127.0.0.1. A native Linux engine does neither, and that is
+	# where Ollama listens by default, so there compose runs a relay
+	# (docker-compose.yml, ollama-relay-host).
+	if [[ "$OLLAMA_HOST" == *://host.docker.internal* ]] && [ "$(uname -s)" = "Linux" ] \
+		&& [ "$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)" != "Docker Desktop" ]; then
+		_um_relay=1
 	fi
 	if [ -n "$_um_ollama_before" ] && [ "$_um_ollama_before" != "$OLLAMA_HOST" ]; then
 		info "Ollama address changed: was $_um_ollama_before, now $OLLAMA_HOST."
 	fi
 	_UM_PROVIDER_VARS+=(OLLAMA_HOST)
-	if [ -n "$_um_profiles" ]; then
-		# Exported for the compose calls below: the shell's value would beat .env's.
-		export COMPOSE_PROFILES="$_um_profiles"
-		_UM_PROVIDER_VARS+=(COMPOSE_PROFILES)
+fi
+# ollama-relay in COMPOSE_PROFILES is this installer's to add and to take out
+# again; the operator's own profiles stay.
+_um_had_relay=0
+case ",$(_um_env_file_value COMPOSE_PROFILES)," in *,ollama-relay,*) _um_had_relay=1 ;; esac
+if [ "$_um_relay" = 1 ] || [ "$_um_had_relay" = 1 ]; then
+	_um_profiles=",${COMPOSE_PROFILES:-$(_um_env_file_value COMPOSE_PROFILES)},"
+	if [ "$_um_relay" = 0 ]; then
+		_um_profiles="${_um_profiles//,ollama-relay,/,}"
+	elif [[ "$_um_profiles" != *,ollama-relay,* ]]; then
+		_um_profiles+="ollama-relay,"
 	fi
+	_um_profiles="${_um_profiles#"${_um_profiles%%[!,]*}"}"
+	# Exported for the compose calls below: the shell's value would beat .env's.
+	export COMPOSE_PROFILES="${_um_profiles%,}"
+	_UM_PROVIDER_VARS+=(COMPOSE_PROFILES)
 fi
 # Nothing runs on OpenAI: no key to ask for, and one already in .env stays.
 if ! _um_uses openai; then
@@ -1877,6 +1887,8 @@ if [ -n "${BACKUP:-}" ] && [ -f "$BACKUP" ]; then
 					[ -z "$_last" ] || warn "Not carried over: $_k=$_last was a model of $_v, and $_p is now ${!_p:-openai}. Its default model is used."
 					continue
 				fi ;;
+			# Not in the new file because ollama-relay was all it held.
+			COMPOSE_PROFILES) [ "$_um_had_relay" = 0 ] || continue ;;
 		esac
 		_last=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${_k}[[:space:]]*=" "$BACKUP" | tail -1)
 		_last="${_last%$'\r'}"
@@ -2102,6 +2114,11 @@ else
 	esac
 
 	_compose up -d 2>&1 | sed 's/^/[compose] /'
+	# Compose leaves the containers of a profile that was turned off running.
+	if [ "$_um_had_relay" = 1 ] && [ "$_um_relay" = 0 ]; then
+		_compose rm -sf ollama-relay-host ollama-relay >/dev/null 2>&1 \
+			|| warn "Could not remove the Ollama relay this install no longer uses: $(_compose_hint 'rm -sf ollama-relay-host ollama-relay')"
+	fi
 
 	# ─── Poll /health until ready ─────────────────────────────────────────────────
 	# _um_port(), not raw $MEM0_MCP_PORT: the variable is the HOST side of the

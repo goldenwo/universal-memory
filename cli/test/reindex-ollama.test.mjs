@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { createMemoryInstance, runReindex } from '../reindex.mjs';
+import { createMemoryInstance, main, runReindex } from '../reindex.mjs';
 import { tempDir } from '../../server/test/helpers/tmpdir.mjs';
 import { answerOpenAI } from '../../server/test/helpers/fake-embedding-apis.mjs';
 import { fakeOllama, fakeQdrant, useFakeNetwork } from '../../server/test/helpers/fake-ollama-qdrant.mjs';
@@ -52,6 +52,27 @@ test('runReindex to an Ollama model: the rebuilt collection and the checkpoint t
   const rebuilt = qdrant.collections.get(state.target_collection);
   assert.equal(rebuilt.size, 384);
   assert.equal([...rebuilt.points.values()].filter((p) => p.payload.id === 'seed-1').length, 1);
+});
+
+// The command the server's refusal prints reads server/.env, where the installer names Ollama as the
+// container reaches it. Outside a container that name is unknown, or misses an Ollama on 127.0.0.1.
+test('the reindex command looks for an Ollama on this machine at localhost', async (t) => {
+  const qdrant = fakeQdrant();
+  qdrant.collections.set('memories', { size: 768, points: new Map() });
+  const w = workdir();
+  const network = useFakeNetwork(t, {
+    qdrant,
+    hosts: { 'http://localhost:11500': fakeOllama({ models }) },
+    env: { UM_VAULT_DIR: w.opts.vaultDir, UM_EMBEDDING_MODEL: 'all-minilm', OLLAMA_HOST: 'http://host.docker.internal:11500' },
+  });
+  try {
+    await main(['node', 'reindex.mjs', '--confirm', '--no-server-probe', '--checkpoint-path', w.checkpointPath]);
+  } finally {
+    network.restore();
+  }
+  assert.ok(embeds(network.requests).length > 0);
+  assert.deepEqual(network.requests.filter((url) => url.includes('host.docker.internal')), []);
+  assert.equal(w.checkpoint().to.dim, 384);
 });
 
 test('runReindex --resume on a checkpoint without a vector size refuses before it embeds anything', async (t) => {
