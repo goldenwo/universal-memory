@@ -3410,18 +3410,25 @@ _tpv_run "$T" $TPV_OPENAI OPENAI_API_KEY=sk-testkey12345 -- --yes </dev/null >/d
 assert_eq "TPV7: back to OpenAI" "$(_tpv_env "$T" "UM_EMBEDDING_PROVIDER|UM_SUMMARIZER_PROVIDER|UM_FACTS_PROVIDER")" "$TPV_OPENAI "
 # The relay goes when it is not needed: ollama-relay leaves COMPOSE_PROFILES, the
 # operator's own profiles stay, and the two containers are removed, which neither
-# `up` nor `up --remove-orphans` does for a profile that was turned off.
+# `up` nor `up --remove-orphans` does for a profile that was turned off. That
+# goes for every install without the relay: the run that took it out of .env may
+# have ended before it got to the containers (--skip-docker, a refused config).
 # <case>|<profiles before>|<exports>|<engine>|<profiles after>|<removes the relay: yes or no>
 TPV_OPENAI_RUN="$TPV_OPENAI OPENAI_API_KEY=sk-testkey12345"
 for case in \
-  "still on this machine|ollama-relay,mine||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=ollama-relay,mine|no" \
+  "still on this machine|ollama-relay,mine||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine,ollama-relay|no" \
   "Ollama moved to another machine|ollama-relay|OLLAMA_HOST=http://gpu-box:11434|Ubuntu 24.04.2 LTS||yes" \
   "Ollama moved, own profile|mine,ollama-relay|OLLAMA_HOST=http://gpu-box:11434|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine|yes" \
   "back to OpenAI|ollama-relay|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS||yes" \
   "back to OpenAI, own profiles|a,ollama-relay,b|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,b|yes" \
   "now on Docker Desktop|ollama-relay||Docker Desktop||yes" \
-  "never had it|mine|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine|no" \
-  "never had it, spaces|\"a, b\"|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=\"a, b\"|no"; do
+  "back to OpenAI, spaces|\"ollama-relay, a\"|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a|yes" \
+  "back to OpenAI, listed twice|ollama-relay,ollama-relay|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS||yes" \
+  "added, spaces|\"a, b\"||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,b,ollama-relay|no" \
+  "still on this machine, spaces|\"a, ollama-relay\"||Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=a,ollama-relay|no" \
+  "another project's profile in the shell|mine|COMPOSE_PROFILES=debug|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine,ollama-relay|no" \
+  "not in .env|mine|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=mine|yes" \
+  "not in .env, spaces|\"a, b\"|$TPV_OPENAI_RUN|Ubuntu 24.04.2 LTS|COMPOSE_PROFILES=\"a, b\"|yes"; do
   IFS='|' read -r name before exports engine after removes <<< "$case"
   T="$TMPROOT/tpv7r"; rm -rf "$T"; _tpv_setup "$T" Linux "$engine"
   # shellcheck disable=SC2086

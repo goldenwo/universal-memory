@@ -1433,17 +1433,18 @@ if _um_uses ollama; then
 	_UM_PROVIDER_VARS+=(OLLAMA_HOST)
 fi
 # ollama-relay in COMPOSE_PROFILES is this installer's to add and to take out
-# again; the operator's own profiles stay.
-_um_had_relay=0
-case ",$(_um_env_file_value COMPOSE_PROFILES)," in *,ollama-relay,*) _um_had_relay=1 ;; esac
+# again; the operator's own profiles in .env stay. One exported in the shell is
+# left out of it: it may be there for another compose project.
+_um_had_relay=0 _um_profiles=""
+while IFS= read -r _p; do
+	case "$_p" in
+		'') ;;
+		ollama-relay) _um_had_relay=1 ;;
+		*) _um_profiles+="$_p," ;;
+	esac
+done < <(_um_env_file_value COMPOSE_PROFILES | tr -s '[:space:],' '\n'; echo)
+if [ "$_um_relay" = 1 ]; then _um_profiles+="ollama-relay"; fi
 if [ "$_um_relay" = 1 ] || [ "$_um_had_relay" = 1 ]; then
-	_um_profiles=",${COMPOSE_PROFILES:-$(_um_env_file_value COMPOSE_PROFILES)},"
-	if [ "$_um_relay" = 0 ]; then
-		_um_profiles="${_um_profiles//,ollama-relay,/,}"
-	elif [[ "$_um_profiles" != *,ollama-relay,* ]]; then
-		_um_profiles+="ollama-relay,"
-	fi
-	_um_profiles="${_um_profiles#"${_um_profiles%%[!,]*}"}"
 	# Exported for the compose calls below: the shell's value would beat .env's.
 	export COMPOSE_PROFILES="${_um_profiles%,}"
 	_UM_PROVIDER_VARS+=(COMPOSE_PROFILES)
@@ -2114,10 +2115,11 @@ else
 	esac
 
 	_compose up -d 2>&1 | sed 's/^/[compose] /'
-	# Compose leaves the containers of a profile that was turned off running.
-	if [ "$_um_had_relay" = 1 ] && [ "$_um_relay" = 0 ]; then
-		_compose rm -sf ollama-relay-host ollama-relay >/dev/null 2>&1 \
-			|| warn "Could not remove the Ollama relay this install no longer uses: $(_compose_hint 'rm -sf ollama-relay-host ollama-relay')"
+	# Compose leaves the containers of a profile that was turned off running. Not
+	# only on the run that turned it off: that one may have ended before this line.
+	if [ "$_um_relay" = 0 ]; then
+		_compose --profile ollama-relay rm -sf ollama-relay-host ollama-relay >/dev/null 2>&1 \
+			|| warn "Could not check for Ollama relay containers this install does not use. To remove them: $(_compose_hint '--profile ollama-relay rm -sf ollama-relay-host ollama-relay')"
 	fi
 
 	# ─── Poll /health until ready ─────────────────────────────────────────────────
