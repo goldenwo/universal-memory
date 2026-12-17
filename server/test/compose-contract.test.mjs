@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import YAML from 'yaml';
+import { relayEnds } from '../bin/ollama-relay.mjs';
 
 const SERVER_DIR = fileURLToPath(new URL('../', import.meta.url));
 const COMPOSE_PATH = path.join(SERVER_DIR, 'docker-compose.yml');
@@ -126,9 +127,29 @@ test('compose contract: only the host half is on the host network, and the two s
   assert.equal(relayHost.network_mode, 'host');
   assert.equal(relayNetwork.network_mode, undefined);
   assert.deepEqual(relayNetwork.networks?.default?.aliases, ['host.docker.internal']);
-  const socketMount = (svc) => svc.volumes.filter((v) => v.endsWith(':/run/ollama-relay'));
+  const socketDir = path.posix.dirname(relayEnds('host', { OLLAMA_HOST: 'http://host.docker.internal:11434' }).listen.path);
+  const socketMount = (svc) => svc.volumes.filter((v) => v.endsWith(`:${socketDir}`));
   assert.equal(socketMount(relayHost).length, 1);
   assert.deepEqual(socketMount(relayHost), socketMount(relayNetwork));
+});
+
+test('compose contract: each relay half runs the relay script with what it needs and no more', () => {
+  for (const [svc, half] of [[relayHost, 'host'], [relayNetwork, 'network']]) {
+    // From .env itself: in an `environment:` entry a shell's OLLAMA_HOST would win over it.
+    assert.ok([svc.env_file].flat().includes('.env'), `${half}: OLLAMA_HOST comes from .env`);
+    assert.equal(svc.environment, undefined);
+    const [program, script] = svc.entrypoint;
+    assert.equal(program, 'node');
+    assert.deepEqual(svc.command, [half]);
+    const mount = svc.volumes.map((v) => v.split(':')).find(([, target]) => target === script);
+    assert.ok(mount, `${half}: ${script} must be mounted, the image does not have it`);
+    assert.equal(mount[2], 'ro');
+    assert.ok(fs.existsSync(path.join(SERVER_DIR, mount[0])), `${mount[0]} does not exist`);
+    assert.deepEqual(
+      [svc.user, svc.cap_drop, svc.cap_add, svc.read_only], ['0:0', ['ALL'], ['DAC_OVERRIDE'], true],
+      `${half}: root for the socket folder docker creates, and nothing else of root's`,
+    );
+  }
 });
 
 test('compose contract: a local build runs the relay from the built image', () => {

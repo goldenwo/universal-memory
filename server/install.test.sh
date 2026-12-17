@@ -3228,11 +3228,13 @@ _tpv_setup() {
   cat > "$1/bin/docker" <<FAKE
 #!/usr/bin/env bash
 if [[ "\$*" == *OperatingSystem* ]]; then echo "${3:-Ubuntu 24.04.2 LTS}"; exit 0; fi
+if [[ "\$*" == *" rm -sf "* ]] && [ -n "\${FAKE_RM_RC:-}" ]; then exit "\$FAKE_RM_RC"; fi
 exec "$1/real/docker" "\$@"
 FAKE
   cat > "$1/bin/curl" <<FAKE
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$1/curl.log"
+[ -z "\${FAKE_HEALTH_DOWN:-}" ] || [[ "\$*" != */health* ]] || exit 7
 exec "$1/real/curl" "\$@"
 FAKE
   chmod +x "$1/bin/docker" "$1/bin/curl"
@@ -3273,6 +3275,7 @@ TPV_OUT=$(printf 'Y\n' | _tpv_run "$T" $TPV_OLLAMA OLLAMA_HOST=http://localhost:
 assert_exit_zero "TPV1: an interactive Ollama install finishes" "$TPV_RC"
 assert_not_contains "TPV1: no OpenAI key asked for" "$TPV_OUT" "OpenAI API key"
 assert_not_contains "TPV1: no warning about an OpenAI key" "$TPV_OUT" "OPENAI_API_KEY does not start"
+assert_contains "TPV1: says what um-preview would need a key for" "$TPV_OUT" "for um-preview only"
 assert_eq "TPV1: providers and an address the container can use are in .env" "$(_tpv_env "$T" "$TPV_KEYS")" "$TPV_WANT"
 # Re-runs with nothing exported: --yes, then answering [B]ackup and [O]verwrite.
 TPV_RC=0; _tpv_run "$T" -- --yes </dev/null > "$T/rerun.out" || TPV_RC=$?
@@ -3491,14 +3494,35 @@ assert_file_absent "TPV8: writes no .env" "$T/server/.env"
 echo ""
 echo "=== TPV9: --verify wants the keys of the chosen providers only ==="
 for case in "ollama|ollama||✅" "openai|anthropic|OPENAI_API_KEY=sk-x|ANTHROPIC_API_KEY missing" \
-            "openai|openai||OPENAI_API_KEY missing" "google|anthropic|GEMINI_API_KEY=AIzaX,UM_ANTHROPIC_API_KEY=sk-ant-x|✅"; do
+            "openai|openai||OPENAI_API_KEY missing" "google|anthropic|GEMINI_API_KEY=AIzaX,UM_ANTHROPIC_API_KEY=sk-ant-x|✅  UM_VAULT_DIR, UM_ANTHROPIC_API_KEY, UM_GOOGLE_API_KEY"; do
   IFS='|' read -r embed facts keys want <<< "$case"
   T="$TMPROOT/tpv9"; rm -rf "$T"; _tpv_setup "$T"
   printf 'MEM0_USER_ID=testuser\nUM_VAULT_DIR=%s\nUM_EMBEDDING_PROVIDER=%s\nUM_SUMMARIZER_PROVIDER=%s\nUM_FACTS_PROVIDER=%s\n%s\n' \
     "$T/vault" "$embed" "$embed" "$facts" "$(echo "$keys" | tr ',' '\n')" > "$T/server/.env"
   TPV_LINE=$(_tpv_run "$T" -- --verify </dev/null | grep "env-vars" || true)
   assert_contains "TPV9: $embed + $facts, keys '${keys:-none}'" "$TPV_LINE" "$want"
+  if [ "$embed" = ollama ]; then assert_not_contains "TPV9: no key is listed for Ollama" "$TPV_LINE" "API_KEY"; fi
 done
+
+echo ""
+echo "=== TPV10: what the run says about Ollama ==="
+T="$TMPROOT/tpv10"; _tpv_setup "$T"
+printf '%s\n' MEM0_USER_ID=testuser UM_FACTS_PROVIDER=ollama OLLAMA_HOST=http://gpu-box:11434 > "$T/server/.env"
+TPV_OUT=$(_tpv_run "$T" OPENAI_API_KEY=sk-testkey12345 OLLAMA_HOST=localhost -- --yes </dev/null) || true
+assert_contains "TPV10: a changed address is named, old and new" "$TPV_OUT" \
+  "was http://gpu-box:11434, now http://host.docker.internal:11434"
+TPV_RC=0
+TPV_OUT=$(_tpv_run "$T" OPENAI_API_KEY=sk-testkey12345 FAKE_HEALTH_DOWN=1 _UM_HEALTH_POLL_ATTEMPTS=1 -- --yes </dev/null) || TPV_RC=$?
+assert_exit_nonzero "TPV10: a server that does not come up fails the install" "$TPV_RC"
+assert_contains "TPV10: and the message names the Ollama address" "$TPV_OUT" \
+  "The container looks for it at http://host.docker.internal:11434"
+assert_not_contains "TPV10: an address that did not change is not announced" "$TPV_OUT" "Ollama address changed"
+T="$TMPROOT/tpv10b"; _tpv_setup "$T"
+TPV_RC=0
+TPV_OUT=$(_tpv_run "$T" OPENAI_API_KEY=sk-testkey12345 FAKE_RM_RC=1 -- --yes </dev/null) || TPV_RC=$?
+assert_exit_zero "TPV10: a relay that cannot be removed does not fail the install" "$TPV_RC"
+assert_contains "TPV10: but is reported, with the command" "$TPV_OUT" \
+  "docker compose --profile ollama-relay rm -sf ollama-relay-host ollama-relay"
 
 # ─── TPTY: a hidden prompt hides what is typed, on a real terminal ───────────
 # read -s only does anything on a terminal, and every other case here feeds

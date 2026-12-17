@@ -9,7 +9,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { relayEnds, startRelay } from '../bin/ollama-relay.mjs';
 import { tempDir } from './helpers/tmpdir.mjs';
 
@@ -51,6 +53,40 @@ test('a half with no usable address or an unknown name refuses to start', () => 
   assert.throws(() => relayEnds('host', {}), /OLLAMA_HOST/);
   assert.throws(() => relayEnds('host', { OLLAMA_HOST: 'localhost' }), /OLLAMA_HOST/);
   assert.throws(() => relayEnds('sideways', { OLLAMA_HOST: 'http://x:1' }), /host.*network/);
+});
+
+// The script the way compose starts it. The network half needs no socket folder to listen.
+const runScript = (half, env) => spawn(process.execPath, [fileURLToPath(new URL('../bin/ollama-relay.mjs', import.meta.url)), half], {
+  env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'],
+});
+
+test('started as a program, a half says where it listens, accepts callers and stops when told to', async (t) => {
+  const probe = await listening(net.createServer().listen(0));
+  const { port } = probe.address();
+  await new Promise((done) => { probe.close(done); });
+  const child = runScript('network', { OLLAMA_HOST: `http://host.docker.internal:${port}` });
+  t.after(() => child.kill('SIGKILL'));
+  const ended = once(child, 'exit').then(([code]) => assert.fail(`it ended before it listened, exit code ${code}`));
+  const [line] = await Promise.race([once(child.stdout.setEncoding('utf8'), 'data'), ended]);
+  ended.catch(() => {}); // the end asked for below
+  assert.equal(line.trim(), `[ollama-relay] :${port} -> /run/ollama-relay/ollama.sock`);
+  const caller = net.connect(port, '127.0.0.1');
+  caller.on('error', () => {}); // the other half is not there, so the caller is hung up on
+  await once(caller, 'connect');
+  const exit = once(child, 'exit');
+  child.kill('SIGTERM');
+  const [code, signal] = await exit;
+  // Windows has no SIGTERM to handle: the process is ended from outside.
+  if (process.platform !== 'win32') assert.deepEqual({ code, signal }, { code: 0, signal: null });
+});
+
+test('started as a program with no half named, it fails and says so', async () => {
+  const child = runScript('', { OLLAMA_HOST: 'http://host.docker.internal:11434' });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d; });
+  const [code] = await once(child, 'close');
+  assert.notEqual(code, 0);
+  assert.match(stderr, /which half\?/);
 });
 
 test('a request and a large reply pass through both halves unchanged', async (t) => {
