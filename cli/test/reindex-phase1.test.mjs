@@ -54,13 +54,21 @@ for (const [what, [handler, refusal]] of Object.entries(atPort)) test(`server ch
   }
 });
 
-test('server check, a connection refused by something else, such as a proxy → refuses', async () => {
+const failure = (code, port) => Object.assign(new Error(`connect ${code} :${port}`), { code, port });
+// A name such as localhost has two addresses, and then the cause holds an error for each.
+for (const [what, cause, goesOn] of [
+  ['refused at both addresses of a name', Object.assign(new AggregateError([failure('ECONNREFUSED', 6335), failure('ECONNREFUSED', 6335)]), { code: 'ECONNREFUSED' }), true],
+  ['refused at one address, no answer at the other', Object.assign(new AggregateError([failure('ECONNREFUSED', 6335), failure('ETIMEDOUT', 6335)]), { code: 'ECONNREFUSED' }), false],
+  ['refused by something else, such as a proxy', failure('ECONNREFUSED', 3128), false],
+  ['no cause given', undefined, false],
+]) test(`server check, ${what} → ${goesOn ? 'goes on' : 'refuses'}`, async () => {
   const stamp = { read: async () => ({ provider: 'openai', model: 'text-embedding-3-small', dim: 1536 }) };
-  const fetch = async () => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:3128'), { code: 'ECONNREFUSED', port: 3128 }) }); };
-  await assert.rejects(
-    () => runPhase1Validate({ ...baseDeps, fetch, stamp, checkpoint: { write: async () => {} }, serverProbeUrl: 'http://127.0.0.1:6335', noServerProbe: false, confirmInteractive: true }),
-    /cannot tell.*3128.*stop it before reindex/i,
-  );
+  const run = runPhase1Validate({
+    ...baseDeps, fetch: async () => { throw new TypeError('fetch failed', { cause }); }, stamp, checkpoint: { write: async () => {} },
+    serverProbeUrl: 'http://localhost:6335', noServerProbe: false, confirmInteractive: true,
+  });
+  if (goesOn) assert.equal((await run).proceed, true);
+  else await assert.rejects(run, /cannot tell.*stop it before reindex/i);
 });
 
 test('server unreachable + --no-server-probe → continues', async () => {

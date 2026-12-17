@@ -291,7 +291,8 @@ async function requireServerStopped({ fetch, url, timeoutMs = 5000 }) {
     await fetch(`${url}/api/state`, { signal: AbortSignal.timeout(timeoutMs) });
     found = `server is responsive at ${url}`;
   } catch (err) {
-    if (err.cause?.code === 'ECONNREFUSED' && url.endsWith(`:${err.cause.port}`)) return;
+    const failures = err.cause?.errors ?? [err.cause]; // one for each address of a name like localhost
+    if (failures.every((e) => e?.code === 'ECONNREFUSED' && url.endsWith(`:${e.port}`))) return;
     found = `cannot tell whether a server runs at ${url} (${err.cause?.message || err.message})`;
   }
   throw new Error(
