@@ -113,7 +113,7 @@ export async function runPhase4Stamp({
  * @param {string} [params.fingerprint] - The entries in use when the rebuild read them.
  * @param {object} [params.state]
  * @param {{ write: (s: object) => Promise<void> }} [params.checkpoint]
- * @returns {Promise<void>}
+ * @returns {Promise<boolean>} false when the alias was there already, from an earlier run
  */
 export async function runPhase5Swap({
   qdrant,
@@ -137,8 +137,9 @@ export async function runPhase5Swap({
     );
   }
 
-  // Not once the alias is there: a server may have stored more since.
-  if (expectedCount !== undefined && (await qdrant.resolve(alias)).collection !== targetCollection) {
+  // Once the alias is there, a server may have stored more and the count says nothing.
+  const moved = expectedCount === undefined || (await qdrant.resolve(alias)).collection !== targetCollection;
+  if (expectedCount !== undefined && moved) {
     const held = await qdrant.count(targetCollection);
     if (held !== expectedCount) {
       throw new Error(
@@ -156,6 +157,7 @@ export async function runPhase5Swap({
     state.phase_completed = 5;
     await checkpoint.write(state);
   }
+  return moved;
 }
 
 /**

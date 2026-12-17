@@ -15,7 +15,7 @@ import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tempDir } from '../../server/test/helpers/tmpdir.mjs';
@@ -431,7 +431,105 @@ test('a run that dies right after the alias moved is finished by --resume, also 
   const { code, out } = await reindex(inst, { flags: ['--resume'] });
   assert.equal(code, 0, out);
   assert.ok(out.includes(await savedCopy(inst)), `the report names the old collection: ${out}`);
+  assert.match(out, /Verify: matches=true/, 'one entry more is no fault');
   assert.equal(entriesIn(await points(inst.name)).length, 5);
+});
+
+/** What another reindex does when it stops in the gap, after `write`, if given, was stored: returns its copy. */
+async function anotherRunStops(inst, { write, recreate } = {}) {
+  if (write) await putPoint(inst.name, write);
+  const copy = `${inst.name}_before_reindex_20260102030405678`;
+  await createCollection(copy, await sizeOf(inst.name));
+  await qdrant.call('PUT', `/collections/${copy}/points?wait=true`, { points: await points(inst.name) });
+  await qdrant.call('DELETE', `/collections/${inst.name}`);
+  if (recreate) await serverCreatesCollection(inst, recreate);
+  return copy;
+}
+/** Does `act` once, right before the first request that `matches(method, path, body)`. */
+const actOnce = (matches, act) => {
+  let done = false;
+  qdrant.intercept = async (...request) => {
+    if (done || !matches(...request)) return undefined;
+    done = true;
+    await act();
+    return undefined;
+  };
+};
+const createsTarget = (method, url) => method === 'PUT' && /_[0-9a-f]{8}_\d{17}$/.test(url);
+
+test('a run that reads the empty collection left by another run in the gap stops, and names the copy', async () => {
+  const inst = await install();
+  let copy;
+  actOnce(createsTarget, async () => { copy = await anotherRunStops(inst, { recreate: 'nomic-embed-text' }); });
+  const { code, out } = await reindex(inst);
+  assert.equal(code, 1, 'it would finish without the facts');
+  assert.ok(out.includes(copy), out);
+
+  const resumed = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(resumed.code, 1, 'neither may --resume');
+  assert.ok(resumed.out.includes(copy), resumed.out);
+  assertSamePoints(await points(copy), inst.before);
+});
+
+test('a run does not take over a name that another run left empty with more entries in its copy', async () => {
+  const inst = await install();
+  let stamped = false;
+  let copy;
+  // Phase 5 looks up the name after phase 4 has stamped the rebuilt collection.
+  actOnce((method, url, body) => {
+    stamped ||= method === 'PUT' && url.endsWith('/points') && body.includes(STAMP_ID);
+    return stamped && url === '/aliases';
+  }, async () => {
+    copy = await anotherRunStops(inst, { write: storedLater('nomic-embed-text') });
+  });
+  const { code, out } = await reindex(inst);
+  assert.ok(copy, 'the other run was there');
+  assert.equal(code, 1, 'the later fact would be left behind');
+  assert.ok(out.includes(copy), out);
+  assert.equal(await aliasTarget(inst.name), undefined);
+});
+
+for (const recreate of [undefined, 'nomic-embed-text']) {
+  test(`without the checkpoint of a run that died in the gap${recreate ? ', after a server filled it' : ''}, the message says how to go on, and that works`, async () => {
+    const inst = await install();
+    breakFirstAlias(stopped);
+    assert.equal((await reindex(inst)).code, 1);
+    await rm(inst.checkpoint);
+    if (recreate) await serverCreatesCollection(inst, recreate);
+    const saved = await savedCopy(inst);
+
+    const { code, out } = await reindex(inst);
+    assert.equal(code, 1);
+    assert.match(out, new RegExp(`${recreate ? `delete the collection ${inst.name} .*` : ''}create an alias ${inst.name} for ${saved}`));
+    if (recreate) await qdrant.call('DELETE', `/collections/${inst.name}`);
+    await qdrant.call('POST', '/collections/aliases', { actions: [{ create_alias: { alias_name: inst.name, collection_name: saved } }] });
+    const again = await reindex(inst);
+    assert.equal(again.code, 0, again.out);
+    await assertMigrated(inst);
+    assertSamePoints(await points(saved), inst.before);
+  });
+}
+
+test('the stamp is copied first, so even a half-made copy tells which collection it is of', async () => {
+  const inst = await install();
+  const bodies = [];
+  qdrant.intercept = async (method, url, body) => {
+    if (method === 'PUT' && /_before_reindex_\d+\/points$/.test(url)) bodies.push(JSON.parse(body));
+    return undefined;
+  };
+  assert.equal((await reindex(inst)).code, 0);
+  assert.deepEqual(bodies[0].points.map((p) => p.payload.id), [STAMP_ID]);
+});
+
+test('a copy that a stopped run left half-made is named when --resume refuses', async () => {
+  const inst = await install();
+  failOnce((method, url, body) => method === 'PUT' && /_before_reindex_\d+\/points$/.test(url) && !body.includes(STAMP_ID));
+  assert.equal((await reindex(inst)).code, 1);
+  await putPoint(inst.name, storedLater('nomic-embed-text'));
+  const { code, out } = await reindex(inst, { flags: ['--resume'] });
+  assert.equal(code, 1);
+  assert.match(out, /changed.*server/s);
+  assert.ok(out.includes(await savedCopy(inst)), out);
 });
 
 test('a write that lands during a later reindex stops it, with the alias where it was', async () => {
@@ -455,8 +553,8 @@ test('a write that lands during a later reindex stops it, with the alias where i
 test('an incomplete copy of the old collection stops the run, with that collection in place', async () => {
   const inst = await install();
   let dropped = false;
-  qdrant.intercept = async (method, url) => {
-    if (dropped || method !== 'PUT' || !/_before_reindex_\d+\/points$/.test(url)) return undefined;
+  qdrant.intercept = async (method, url, body) => {
+    if (dropped || method !== 'PUT' || !/_before_reindex_\d+\/points$/.test(url) || body.includes(STAMP_ID)) return undefined;
     dropped = true;
     return { status: 200, body: { result: { operation_id: 0, status: 'completed' }, status: 'ok', time: 0 } };
   };

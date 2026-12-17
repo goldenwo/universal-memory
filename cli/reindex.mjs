@@ -1059,21 +1059,10 @@ export async function runReindex(opts) {
     write: writeStamp,
   };
 
-  const live = await qdrant.resolve(alias);
-  if (live.kind === 'missing' && (state?.phase_completed ?? 0) < 3) {
-    throw new Error(
-      `${alias} does not exist in the Qdrant at ${server.host}:${server.port}, so there is nothing to reindex. ` +
-      'If an earlier reindex stopped partway, run the same command with --resume added',
-    );
-  }
-
-  if (!resume && live.kind === 'collection') {
-    const saved = await qdrant.findInterrupted(alias);
-    if (saved) {
-      throw new Error(
-        `an earlier reindex stopped partway: the entries of ${alias} are in ${saved}, and the ${alias} there is now was created since. ` +
-        'Run the same command in the same folder with --resume added to finish it',
-      );
+  if ((state?.phase_completed ?? 0) < 3) {
+    await qdrant.refuseInterrupted(alias);
+    if ((await qdrant.resolve(alias)).kind === 'missing') {
+      throw new Error(`${alias} does not exist in the Qdrant at ${server.host}:${server.port}, so there is nothing to reindex`);
     }
   }
 
@@ -1138,6 +1127,8 @@ export async function runReindex(opts) {
         state,
         checkpoint,
       });
+      // Again, now that the entries are read: another reindex can have moved them in between.
+      await qdrant.refuseInterrupted(alias);
     }
   }
 
@@ -1184,11 +1175,12 @@ export async function runReindex(opts) {
     (state.skipped ?? 0);
 
   // Phase 5 — alias swap, once the target's stamp and entry count are right.
+  let moved = false;
   if (state.phase_completed < 5) {
     // mem0 opens `<name>_entities` on every delete and creates it when missing. UM puts nothing
     // in it, and left at the old vector size it makes each delete log an error.
     await qdrant.deleteIfEmpty(`${alias}_entities`);
-    await runPhase5Swap({
+    moved = await runPhase5Swap({
       qdrant,
       alias,
       targetCollection: state.target_collection,
@@ -1209,7 +1201,8 @@ export async function runReindex(opts) {
       qdrant,
       alias,
       newStampShape: state.to,
-      expectedCount,
+      // Not when an earlier run moved the alias: a server may have stored more since.
+      expectedCount: moved ? expectedCount : undefined,
       state,
       checkpoint,
     });

@@ -137,11 +137,29 @@ export function createCollections(client, out) {
     return present * 2 < entries;
   }
 
-  /** The copy an unfinished first move left, when `alias` is a collection a server created since. */
-  async function findInterrupted(alias) {
-    const copies = (await client.getCollections()).collections.map((c) => c.name).filter((n) => n.startsWith(`${alias}_before_reindex_`));
-    const latest = copies.sort().at(-1);
-    return latest !== undefined && await isRecreated(alias, latest) ? latest : null;
+  /**
+   * Refuses when a first move of `alias` stopped in the gap: nothing has the name, or a collection
+   * that a server created since. Its entries are in a copy then, the fullest one if several runs
+   * made one, and a run that went on would leave them there.
+   */
+  async function refuseInterrupted(alias) {
+    const { kind } = await resolve(alias);
+    if (kind === 'alias') return;
+    let saved = null;
+    let most = 0;
+    for (const { name } of (await client.getCollections()).collections) {
+      if (!name.startsWith(`${alias}_before_reindex_`) || (kind === 'collection' && !await isRecreated(alias, name))) continue;
+      const entries = await count(name);
+      if (entries > most) [saved, most] = [name, entries];
+    }
+    if (saved === null) return;
+    const inTheWay = kind === 'collection' ? `delete the collection ${alias} (look first: it holds ${await count(alias)} entries stored since) and ` : '';
+    throw new Refusal(
+      `an earlier reindex stopped partway: the ${most} entries of ${alias} are in ${saved}, and ${alias} ` +
+      `${kind === 'collection' ? 'is a new collection that was created since' : 'does not exist'}. ` +
+      'Run the same command in the same folder with --resume added to finish it. If that is refused or its checkpoint file is gone, ' +
+      `put the old entries back in Qdrant: ${inTheWay}create an alias ${alias} for ${saved}. Then run reindex again without --resume`,
+    );
   }
 
   /** Copies the collection `name` to `savedAs`, checks the copy, then deletes `name`. */
@@ -155,12 +173,19 @@ export function createCollections(client, out) {
         );
       }
     } else {
-      await requireUnchanged(name, expected, [target]);
-      if (!await exists(savedAs)) await createLike(name, savedAs);
-      for await (const points of batches(name, { with_vector: true })) {
-        await client.upsert(savedAs, { wait: true, points: points.map(({ id, vector, payload }) => ({ id, vector, payload })) });
+      const begun = await exists(savedAs);
+      await requireUnchanged(name, expected, begun ? [savedAs, target] : [target]);
+      if (!begun) await createLike(name, savedAs);
+      // The stamp first: isRecreated needs it, also in a copy that was never finished.
+      for (const filter of [{ should: SYSTEM }, ENTRIES]) {
+        for await (const points of batches(name, { filter, with_vector: true })) {
+          await client.upsert(savedAs, { wait: true, points: points.map(({ id, vector, payload }) => ({ id, vector, payload })) });
+        }
       }
-      if (await fingerprint(savedAs) !== expected) throw new Error(`${savedAs} is not a true copy of ${name}`);
+      if (await fingerprint(savedAs) !== expected) {
+        await requireUnchanged(name, expected, [savedAs, target]);
+        throw new Error(`${savedAs} is not a true copy of ${name}`);
+      }
       // Again, right before the delete: the copying took time.
       await requireUnchanged(name, expected, [savedAs, target]);
     }
@@ -195,6 +220,11 @@ export function createCollections(client, out) {
       let oldEntries = now.collection ?? savedAs;
       try {
         if (now.kind === 'alias') await requireUnchanged(alias, expected, [collection]);
+        // Nothing has the name: this run's own doing, or another's, which may have read more entries.
+        if (now.kind === 'missing' && !(await exists(savedAs) && await fingerprint(savedAs) === expected)) {
+          await refuseInterrupted(alias);
+          throw new Refusal(`${alias} no longer exists in Qdrant, and this reindex did not remove it. The rebuilt entries are in ${collection}`);
+        }
         if (now.kind === 'collection') {
           await setAside(alias, savedAs, expected, collection);
           oldEntries = savedAs;
@@ -226,5 +256,5 @@ export function createCollections(client, out) {
     if (await exists(name) && await countAll(name) === 0) await client.deleteCollection(name);
   }
 
-  return { resolve, count, fingerprint, requireUnchanged, createTarget, findInterrupted, updateAlias, deleteIfEmpty };
+  return { resolve, count, fingerprint, requireUnchanged, createTarget, refuseInterrupted, updateAlias, deleteIfEmpty };
 }
