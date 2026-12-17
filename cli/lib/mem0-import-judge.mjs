@@ -72,8 +72,9 @@ export function buildJudgeUserPrompt(facts) {
 
 // Batch the facts, call the injected LLM `invoke(system, user) -> {content, usage}`,
 // parse each batch. A throwing/transient invoke makes that batch's ids 'unjudged'
-// (never lost). `alreadyJudged` (Set of mem0_id) is skipped (resume without re-spend).
-export async function judgeFacts(facts, { invoke, batchSize = 25, alreadyJudged = new Set() } = {}) {
+// (never lost) and goes to `onError(err, ids)`. `alreadyJudged` (Set of mem0_id) is
+// skipped (resume without re-spend).
+export async function judgeFacts(facts, { invoke, batchSize = 25, alreadyJudged = new Set(), onError } = {}) {
   const todo = facts.filter((f) => !alreadyJudged.has(f.mem0_id));
   const system = buildJudgeSystemPrompt();
   const out = [];
@@ -83,7 +84,8 @@ export async function judgeFacts(facts, { invoke, batchSize = 25, alreadyJudged 
     try {
       const { content } = await invoke(system, buildJudgeUserPrompt(batch));
       out.push(...parseJudgeResponse(content, ids));
-    } catch {
+    } catch (err) {
+      onError?.(err, ids);
       out.push(
         ...ids.map((id) => ({ mem0_id: id, category: 'unjudged', keep: false, reason: 'judge_error', decided_by: 'judge' })),
       );

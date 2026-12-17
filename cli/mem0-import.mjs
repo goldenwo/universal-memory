@@ -24,6 +24,8 @@ import {
   renderReviewMd,
   countKeepers,
   buildImportMetadata,
+  isUndecided,
+  HOW_TO_DECIDE,
 } from './lib/mem0-import-manifest.mjs';
 import { umAdd } from '../server/lib/add.mjs';
 import { createOpenAiClient, defaults as openaiDefaults, requestParams } from '../server/lib/provider/openai.mjs';
@@ -106,12 +108,24 @@ export async function runDump({ source, workdir }) {
   return { records, count: records.length };
 }
 
+// A manifest that is there but not valid (a slip in a hand edit) throws, before any paid call: taking
+// it for none would judge every fact again and overwrite the operator's decisions.
 async function readExistingManifest(p) {
+  let text;
   try {
-    return parseManifest(await fs.readFile(p, 'utf8')).rows;
-  } catch {
-    return [];
+    text = await fs.readFile(p, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
   }
+  return validateManifest(parseManifest(text).rows);
+}
+
+// An SDK error often says only "Connection error."; what went wrong is in its cause.
+function withCauses(err) {
+  const parts = [];
+  for (let e = err; e; e = e.cause) parts.push(e.message || e.code || String(e));
+  return parts.join(': ');
 }
 
 // Build the prod LLM invoke (the facts model by default). Injected as a seam in tests;
@@ -138,18 +152,16 @@ export function makeJudgeInvoke(env, { client: providedClient } = {}) {
 
 // Stage 2: judge keep/drop, merge over any existing (operator-edited) manifest, write
 // the versioned manifest + review.md, then STOP. A cost-gate guards the LLM spend.
-// Resume: a record already decided (decided_by==='user' OR a non-`unjudged` judge call)
-// is carried forward verbatim, never re-judged (no re-spend). `unjudged` rows ARE
-// re-judged. The judge returns no `text`, so it is joined back to each record's text.
+// Resume: a record already decided (by a verdict or by the operator, see isUndecided) is
+// carried forward verbatim, never re-judged (no re-spend). Undecided rows ARE re-judged.
+// The judge returns no `text`, so it is joined back to each record's text.
 export async function runJudge({ records, workdir, invoke, yes = false }) {
   assertWorkdirSafe(workdir);
   await fs.mkdir(workdir, { recursive: true });
   const manifestPath = path.join(workdir, 'manifest.jsonl');
   const existing = await readExistingManifest(manifestPath);
   const existingById = new Map(existing.map((r) => [r.mem0_id, r]));
-  const decidedIds = new Set(
-    existing.filter((r) => r.decided_by === 'user' || r.category !== 'unjudged').map((r) => r.mem0_id),
-  );
+  const decidedIds = new Set(existing.filter((r) => !isUndecided(r)).map((r) => r.mem0_id));
 
   if (!yes) {
     const todo = records.filter((r) => !decidedIds.has(r.mem0_id)).length;
@@ -158,7 +170,8 @@ export async function runJudge({ records, workdir, invoke, yes = false }) {
   }
 
   const textById = new Map(records.map((r) => [r.mem0_id, r.text]));
-  const judged = await judgeFacts(records, { invoke, alreadyJudged: decidedIds });
+  const onError = (err, ids) => console.error(`[judge] FAILED: no verdict for ${ids.length} fact(s): ${withCauses(err)}`);
+  const judged = await judgeFacts(records, { invoke, alreadyJudged: decidedIds, onError });
   const freshById = new Map(judged.map((r) => [r.mem0_id, { ...r, text: textById.get(r.mem0_id) ?? '' }]));
 
   // Record-order manifest: carry decided rows from `existing`, take fresh rows otherwise;
@@ -169,8 +182,13 @@ export async function runJudge({ records, workdir, invoke, yes = false }) {
   await fs.writeFile(manifestPath, serializeManifest(merged));
   await fs.writeFile(path.join(workdir, 'review.md'), renderReviewMd(merged));
   const kept = countKeepers(merged);
-  console.log(`[judge] manifest + review written. kept ${kept}. STOP -- review review.md, edit manifest.jsonl, then --apply.`);
-  return { kept, manifestPath };
+  const undecided = merged.filter(isUndecided).length;
+  if (undecided) {
+    console.error(`[judge] INCOMPLETE: ${undecided} of ${merged.length} facts have no verdict. What was judged is saved in the manifest. ${HOW_TO_DECIDE}`);
+  } else {
+    console.log(`[judge] manifest + review written. kept ${kept}. STOP -- review review.md, edit manifest.jsonl, then --apply.`);
+  }
+  return { kept, undecided, manifestPath };
 }
 
 // Reusable guard for an eval/scratch collection name (never write the live import there).
@@ -192,8 +210,13 @@ export async function runApplyPreflights({ env, memory, rows, readStampFn, embed
     throw new Error(`--apply: refusing to write to scratch/eval collection '${collection}'`);
   }
 
-  // 3. Manifest validation (fail-closed).
+  // 3. Manifest validation (fail-closed). An undecided fact is stored as keep:false, so going
+  //    on would delete its earlier import as if the operator had dropped it.
   validateManifest(rows);
+  const undecided = rows.filter(isUndecided);
+  if (undecided.length) {
+    throw new Error(`--apply: nothing written: ${undecided.length} fact(s) have no verdict, the first is ${undecided[0].mem0_id}. ${HOW_TO_DECIDE}`);
+  }
 
   // 4. Embedding-stamp gate -- the importer's actual provider/model/dim (from a probe
   //    embed) must match the collection's stamp, else vectors land in a foreign space.
@@ -341,7 +364,8 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   } else if (args.stage === 'judge') {
     const dump = await fs.readFile(path.join(workdir, 'mem0-dump.jsonl'), 'utf8');
     const records = dump.split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l));
-    await runJudge({ records, workdir, invoke: makeJudgeInvoke(env), yes: args.yes });
+    const { undecided } = await runJudge({ records, workdir, invoke: makeJudgeInvoke(env), yes: args.yes });
+    if (undecided) process.exitCode = 1;
   } else if (args.stage === 'apply') {
     const { createMemoryInstance } = await import('./reindex.mjs');
     const { readStamp } = await import('../server/lib/embedding-stamp.mjs');

@@ -72,6 +72,18 @@ test('GUARD: import metadata keys never collide with the reserved-field set', ()
   }
 });
 
+test('renderReviewMd lists an unjudged fact the operator decided under that decision only', () => {
+  const unjudged = { text: 't', category: 'unjudged', keep: false, reason: 'r', decided_by: 'judge' };
+  const md = renderReviewMd([
+    { ...unjudged, mem0_id: 'open' },
+    { ...unjudged, mem0_id: 'kept', keep: true },
+    { ...unjudged, mem0_id: 'dropped', decided_by: 'user' },
+  ]);
+  assert.match(md, /kept 1 \/ dropped 1 \/ unjudged 1/);
+  assert.match(md, /## KEEP[^#]*###[^#]*`kept`[^#]*## DROP[^#]*###[^#]*`dropped`[^#]*## UNJUDGED[^#]*###[^#]*`open`/);
+  assert.equal(md.match(/`(open|kept|dropped)`/g).length, 3, 'each fact once');
+});
+
 test('countKeepers + renderReviewMd', () => {
   const rows = [
     { mem0_id: 'a', text: 't', category: 'personal', keep: true, reason: 'r', decided_by: 'judge' },

@@ -58,6 +58,16 @@ export function validateManifest(rows) {
   return rows;
 }
 
+// A fact nobody has decided: the judge gave no verdict, and neither did the operator. The judge never
+// sets `keep` on such a row, so one that has it was kept by the operator.
+export function isUndecided(row) {
+  return row.category === 'unjudged' && row.decided_by !== 'user' && row.keep === false;
+}
+
+export const HOW_TO_DECIDE =
+  'Run --judge --yes to ask again for only these, or decide each one in the manifest: ' +
+  '"keep":true imports it; "keep":false with "decided_by":"user" drops it.';
+
 // Merge a fresh judge pass over an existing manifest: a row whose decided_by==='user'
 // in `existing` wins (operator edits are never clobbered by a re-judge).
 export function mergeUserEdits(judged, existing) {
@@ -82,8 +92,8 @@ export function countKeepers(rows) {
 // `unjudged` section the operator must resolve before --apply.
 export function renderReviewMd(rows) {
   const kept = rows.filter((r) => r.keep === true);
-  const dropped = rows.filter((r) => r.keep === false && r.category !== 'unjudged');
-  const unjudged = rows.filter((r) => r.category === 'unjudged');
+  const dropped = rows.filter((r) => r.keep === false && !isUndecided(r));
+  const unjudged = rows.filter(isUndecided);
   const group = (list) => {
     const byCat = {};
     for (const r of list) (byCat[r.category] ||= []).push(r);
@@ -104,6 +114,7 @@ export function renderReviewMd(rows) {
     group(dropped),
     ``,
     `## UNJUDGED — resolve before --apply`,
+    ...(unjudged.length ? [HOW_TO_DECIDE] : []),
     group(unjudged),
     ``,
   ].join('\n');

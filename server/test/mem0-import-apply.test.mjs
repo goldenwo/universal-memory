@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { parseArgs, runDump, runJudge, runApplyPreflights, runApplyWrite, ensureImportCollection, isTransientQdrant, withQdrantRetry } from '../../cli/mem0-import.mjs';
+import { parseManifest, serializeManifest } from '../../cli/lib/mem0-import-manifest.mjs';
 import { tempDir } from './helpers/tmpdir.mjs';
 
 // The live write-loop test runs only with UM_LIVE_TESTS=1 (mirrors cli/test/reindex-e2e),
@@ -68,6 +69,44 @@ test('runJudge writes manifest + review with an injected invoke', async () => {
   assert.ok(review.includes('kept 1'));
 });
 
+// What the judge writes for a fact it got no verdict on (cli/lib/mem0-import-judge.mjs).
+const unjudgedRow = (over = {}) => ({ mem0_id: 'm1', text: 'uses EST', category: 'unjudged', keep: false, reason: 'judge_error', decided_by: 'judge', ...over });
+const writeManifest = (dir, text) => fs.writeFile(path.join(dir, 'manifest.jsonl'), text);
+const neverAsk = async () => { throw new Error('the judge was asked'); };
+
+for (const [how, edit] of [['only its keep changed to true', { keep: true }], ['decided_by set to user', { decided_by: 'user' }]]) {
+  test(`runJudge again: an unjudged fact the operator decided, ${how}, stays as edited`, async () => {
+    const dir = tempDir('mem0imp-');
+    const edited = unjudgedRow(edit);
+    await writeManifest(dir, serializeManifest([edited]));
+    const res = await runJudge({ records: [{ mem0_id: 'm1', text: 'uses EST' }], workdir: dir, invoke: neverAsk, yes: true });
+    assert.deepEqual(parseManifest(await fs.readFile(path.join(dir, 'manifest.jsonl'), 'utf8')).rows, [edited]);
+    assert.equal(res.undecided, 0);
+  });
+}
+
+test('runJudge: a reply that leaves a fact out counts as no verdict, like a failed call', async () => {
+  const dir = tempDir('mem0imp-');
+  const invoke = async () => ({ content: JSON.stringify({ results: [{ mem0_id: 'm1', category: 'dev', reason: 'x' }] }) });
+  const res = await runJudge({ records: [{ mem0_id: 'm1', text: 'a' }, { mem0_id: 'm2', text: 'b' }], workdir: dir, invoke, yes: true });
+  assert.equal(res.undecided, 1);
+  assert.equal(res.kept, 1);
+});
+
+for (const [slip, message] of [['"keep":true,,', /malformed JSON on data line 1/], ['"keep":"true"', /line 1: keep must be a boolean/]]) {
+  test(`runJudge: a manifest edited to ${slip} stops the stage before a paid call and is not overwritten`, async () => {
+    const dir = tempDir('mem0imp-');
+    const edited = serializeManifest([unjudgedRow({ keep: true })]).replace('"keep":true', slip);
+    await writeManifest(dir, edited);
+    let asked = 0;
+    const invoke = async () => { asked++; return { content: '{}' }; };
+    const records = [{ mem0_id: 'm1', text: 'uses EST' }, { mem0_id: 'm2', text: 'new' }];
+    await assert.rejects(() => runJudge({ records, workdir: dir, invoke, yes: true }), message);
+    assert.equal(asked, 0);
+    assert.equal(await fs.readFile(path.join(dir, 'manifest.jsonl'), 'utf8'), edited);
+  });
+}
+
 test('runJudge without --yes is a cost-gate no-op (no manifest written)', async () => {
   const dir = tempDir('mem0imp-');
   const res = await runJudge({ records: [{ mem0_id: 'm1', text: 'x' }], workdir: dir, invoke: async () => { throw new Error('should not be called'); }, yes: false });
@@ -107,6 +146,16 @@ test('preflight: passes for a matching stamp + valid manifest, returns userId', 
   const res = await runApplyPreflights({ env: { MEM0_USER_ID: 'u' }, memory: fakeMemory('memories'), rows: [okRow], readStampFn, embedFn });
   assert.equal(res.userId, 'u');
   assert.equal(res.collection, 'memories');
+});
+
+test('preflight: an unjudged fact the operator has not decided → refused before Qdrant or the model is asked', async () => {
+  const run = (row) => runApplyPreflights({
+    env: { MEM0_USER_ID: 'u' }, memory: fakeMemory('memories'), rows: [okRow, row],
+    readStampFn: async () => { throw new Error('asked'); }, embedFn: async () => { throw new Error('asked'); },
+  });
+  await assert.rejects(() => run(unjudgedRow()), /1 fact.*m1.*decided_by/s);
+  await assert.rejects(() => run(unjudgedRow({ keep: true })), /^Error: asked$/, 'kept by the operator: goes on');
+  await assert.rejects(() => run(unjudgedRow({ decided_by: 'user' })), /^Error: asked$/, 'dropped by the operator: goes on');
 });
 
 test('preflight: no stamp on a fresh collection is allowed (warn, not abort)', async () => {

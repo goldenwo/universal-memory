@@ -88,10 +88,13 @@ test('judgeFacts: batches, resumes (skips already-judged), survives a batch faul
     };
   };
   // alreadyJudged contains 'a' → must be skipped (not re-invoked)
-  const rows = await judgeFacts(facts, { invoke, batchSize: 1, alreadyJudged: new Set(['a']) });
+  const errors = [];
+  const onError = (err, ids) => errors.push([err.message, ids]);
+  const rows = await judgeFacts(facts, { invoke, batchSize: 1, alreadyJudged: new Set(['a']), onError });
   const by = Object.fromEntries(rows.map((r) => [r.mem0_id, r]));
   assert.equal(by.a, undefined, 'already-judged fact is not re-judged');
   assert.equal(by.b.category, 'unjudged', 'faulted batch → unjudged, not lost');
   assert.equal(by.c.category, 'dev');
   assert.ok(!calls.some((u) => u.includes("'a'")), 'no invoke for already-judged a');
+  assert.deepEqual(errors, [['rate limit', ['b']]], 'the fault is reported, with the facts it left out');
 });
