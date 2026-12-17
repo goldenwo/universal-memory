@@ -40,7 +40,7 @@ test('server unreachable + no --no-server-probe → refuses with explicit choice
   const ck = { write: async () => {} };
   await assert.rejects(
     () => runPhase1Validate({ ...baseDeps, stamp, checkpoint: ck, noServerProbe: false, confirmInteractive: true }),
-    /could not probe.*--server-url.*--no-server-probe/i,
+    /no server answers at .*stop it.*--no-server-probe/i,
   );
 });
 

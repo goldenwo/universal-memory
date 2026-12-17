@@ -620,6 +620,15 @@ test('a damaged stamp on the collection in use does not carry the key into the c
   assert.equal((out + await readFile(inst.checkpoint, 'utf8')).includes(KEY), false);
 });
 
+test('a run that does not look for a server says to keep it stopped, and what happens otherwise', async () => {
+  const inst = await install();
+  failOnce((method, url) => method === 'PUT' && /_before_reindex_\d+$/.test(url));
+  for (const flags of [[], ['--resume']]) {
+    const { out } = await reindex(inst, { flags });
+    assert.match(out, /stop the server.*until this run has finished.*can be lost/i);
+  }
+});
+
 test('a write that lands after the copy was checked still stops the run, with the original in place', async () => {
   const inst = await install();
   actOnce((method, url, body) => url === '/collections/aliases' && body.includes('_set_aside'), () => putPoint(inst.name, storedLater('nomic-embed-text')));

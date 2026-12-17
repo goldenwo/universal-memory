@@ -422,7 +422,7 @@ export async function runPhase1Validate({
     }
     // Unreachable: refuse with explicit choices.
     throw new Error(
-      `could not probe server at ${serverProbeUrl}; pass --server-url=<url> to point at the right port, or --no-server-probe to skip the probe entirely (only safe if you have stopped the server manually)`,
+      `no server answers at ${serverProbeUrl}. It can still run on another port or machine: stop it, then run again with --no-server-probe, which skips this check`,
     );
   }
 
@@ -1015,6 +1015,12 @@ export async function runReindex(opts) {
 
   const checkpoint = createCheckpointClient(checkpointPath);
   let state = null;
+  if (noServerProbe) {
+    io.stderr.write(
+      '[reindex] not looking for a running server: stop the server if it is still up, and keep it stopped until this run has ' +
+      'finished. A memory it saves meanwhile stops the run with nothing lost; one it saves in the last moments can be lost\n',
+    );
+  }
 
   if (resume) {
     state = await checkpoint.read();
@@ -1261,7 +1267,9 @@ Optional env: MEM0_USER_ID (default 'test-user'; must be the server's),
 Flags:
   --confirm             skip the phase-1 estimate prompt
   --resume              read checkpoint; skip already-completed phases
-  --no-server-probe     skip optional UM server health check
+  --no-server-probe     do not look for a running server. Stop it first and keep it
+                        stopped: a memory it saves meanwhile stops the run, and
+                        one saved at the very end can be lost
   --keep-old            accepted, changes nothing: the old collection is always
                         kept, and the report names it
   --dry-run             run phase 1 only (validate + estimate)
