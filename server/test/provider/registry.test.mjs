@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { providers, supportingProviders, getProvider } from '../../lib/provider/registry.mjs';
-import { PRICING } from '../../lib/pricing.mjs';
+import { PRICING, isVectorSize } from '../../lib/pricing.mjs';
 
 test('providers is a non-empty object map keyed by provider name', () => {
   assert.equal(typeof providers, 'object');
@@ -42,5 +42,7 @@ test('every other provider states the listed size of each embedding model it can
     for (const [model, { dim }] of listed) {
       assert.equal(p.embedderConfig({ UM_EMBEDDING_MODEL: model }).config.embeddingDims, dim, `${name}/${model}`);
     }
+    // An unlisted one is refused at boot; with no size stated mem0 would first measure it with a paid call.
+    assert.ok(isVectorSize(p.embedderConfig({ UM_EMBEDDING_MODEL: 'not-listed' }).config.embeddingDims), name);
   }
 });

@@ -3,8 +3,9 @@
 
 export const GOOGLE = 'https://generativelanguage.googleapis.com';
 
-// What the live APIs return when a request names no size (the providers' documentation).
-const NATIVE = {
+// What the live APIs return when a request names no size (the providers' documentation, not the
+// pricing table: the boot tests hold the table to this).
+export const NATIVE_SIZE = {
   'text-embedding-3-small': 1536,
   'text-embedding-3-large': 3072,
   'gemini-embedding-2': 3072,
@@ -12,7 +13,7 @@ const NATIVE = {
 };
 
 const vectorFor = (model, asked) => {
-  const native = NATIVE[model];
+  const native = NATIVE_SIZE[model];
   if (!native) return { error: `The model \`${model}\` does not exist` };
   if (asked > native) return { error: `Invalid value for 'dimensions' = ${asked}. Must be less than or equal to ${native}` };
   return { vector: new Array(asked ?? native).fill(0.5) };

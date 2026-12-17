@@ -14,7 +14,8 @@ import http from 'node:http';
 import { initMemory } from '../mem0-mcp-http.mjs';
 import { umAdd } from '../lib/add.mjs';
 import { _setLogStreamForTest } from '../lib/logger.mjs';
-import { GOOGLE, answerGoogle, answerOpenAI } from './helpers/fake-embedding-apis.mjs';
+import { PRICING } from '../lib/pricing.mjs';
+import { GOOGLE, NATIVE_SIZE, answerGoogle, answerOpenAI } from './helpers/fake-embedding-apis.mjs';
 import { fakeQdrant, useFakeNetwork } from './helpers/fake-ollama-qdrant.mjs';
 
 /**
@@ -87,13 +88,22 @@ const contents = (qdrant) => {
   return JSON.stringify({ size, points: [...points.values()] });
 };
 
+// Every embedding model the pricing table lists, so that a newly listed one is booted here too.
+const listed = ['openai', 'google'].flatMap((provider) => Object.entries(PRICING[provider].models)
+  .filter(([, entry]) => entry.type === 'embed')
+  .map(([model]) => ({ provider, model, dim: NATIVE_SIZE[model] })));
+
+test('the boots below cover the model this file exists for and the sizes of existing collections', () => {
+  const dims = Object.fromEntries(listed.map(({ model, dim }) => [model, dim]));
+  assert.equal(dims['text-embedding-3-large'], 3072);
+  assert.equal(dims['text-embedding-3-small'], 1536);
+  assert.equal(dims['gemini-embedding-2'], 3072);
+  for (const [model, dim] of Object.entries(dims)) assert.ok(dim, `add what the live API returns for ${model} to NATIVE_SIZE`);
+});
+
 for (const { provider, model, dim, stamped = model } of [
-  { provider: 'openai', model: 'text-embedding-3-large', dim: 3072 },
-  // What existing collections use: this size must never move.
-  { provider: 'openai', model: 'text-embedding-3-small', dim: 1536 },
+  ...listed,
   { provider: 'openai', model: undefined, dim: 1536, stamped: 'text-embedding-3-small' },
-  { provider: 'google', model: 'gemini-embedding-2', dim: 3072 },
-  { provider: 'google', model: 'text-embedding-004', dim: 768 },
 ]) {
   test(`${provider}/${model ?? '(model unset)'}: the server boots on a ${dim} collection, stamps it, stores a memory and restarts on it`, async (t) => {
     const { qdrant, size, stamps, memories } = await boot(t, {
