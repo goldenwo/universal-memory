@@ -98,10 +98,11 @@ test('mismatch branch: fatal log + does NOT run verifyDim + message contains spe
   assert.equal(exited, true);
   const fatal = calls.find((c) => c[0] === 'fatal');
   assert.ok(fatal, 'fatal log must be emitted');
-  // Spec §6.2 commits the message to point at `um-cli reindex --confirm` and to surface
+  // Spec §6.2 commits the message to point at the reindex command and to surface
   // both stamped and configured shapes. Asserting these locks the DE→E coupling
   // (spec §13.1: guard's error message points at the CLI) at the contract level.
-  assert.match(fatal[1], /um-cli reindex --confirm/, 'message must point at the CLI');
+  assert.match(fatal[1], /`node --env-file=server\/\.env cli\/reindex\.mjs --confirm --no-server-probe`/, 'message must point at the CLI');
+  assert.doesNotMatch(fatal[1], /um-cli/, 'there is no command of that name');
   assert.match(fatal[1], /Stamped:/i,                'must show stamped config');
   assert.match(fatal[1], /Configured:/i,             'must show configured env');
   assert.ok(!calls.some((c) => c[0] === 'verifyDim'), 'verifyDim must NOT run on mismatch');
