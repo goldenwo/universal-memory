@@ -18,7 +18,7 @@
  */
 
 import { providers, getProvider, supportingProviders } from './provider/registry.mjs';
-import { computeCost } from './pricing.mjs';
+import { computeCost, priceFor } from './pricing.mjs';
 import { PROVIDER_METRICS, NOOP_METRICS, PROVIDER_METRICS_ADAPTER, SURFACES } from './metrics.mjs';
 
 export const EMBEDDING_BACKENDS = Object.fromEntries(
@@ -32,6 +32,32 @@ export function getEmbedderConfig(env) {
     throw new Error(`${name} does not support embeddings; valid: ${supportingProviders('embeddings').join(', ')}`);
   }
   return provider.embedderConfig(env);
+}
+
+/**
+ * The vector size to expect of (provider, model): what the embedding stamp records and the
+ * boot guard checks. A listed model's size is the pricing table's. A self-hosted provider
+ * (`skipModelValidation`, e.g. ollama) runs whatever the operator pulled, so no table can list
+ * it and its size is measured. For any other provider an unlisted model is a registry gap,
+ * never something to measure: the caller must refuse.
+ *
+ * @param {object} args
+ * @param {string} args.provider
+ * @param {string} args.model
+ * @param {() => number|Promise<number>} args.measure - the size the live model returns
+ * @returns {Promise<number|undefined>} undefined = not known; never write it to a stamp
+ */
+export async function expectedEmbeddingDim({ provider, model, measure }) {
+  const listed = priceFor(provider, model).dim;
+  if (isVectorSize(listed)) return listed;
+  if (!providers[provider]?.defaults?.skipModelValidation) return undefined;
+  const size = await measure();
+  return isVectorSize(size) ? size : undefined;
+}
+
+/** What may stand as `dim` in an embedding stamp. */
+export function isVectorSize(dim) {
+  return Number.isInteger(dim) && dim > 0;
 }
 
 /**
@@ -58,7 +84,8 @@ export async function embed(text, ctx = {}) {
   if (!supportsEmbeddings) {
     throw new Error(`${providerName} does not support embeddings; valid: ${supportingProviders('embeddings').join(', ')}`);
   }
-  const model = ctx.model ?? process.env.UM_EMBEDDING_MODEL ?? provider.defaults?.embeddingModel;
+  // `||`: a blank variable means the default here as it does in embedderConfig and the boot guard.
+  const model = ctx.model ?? (process.env.UM_EMBEDDING_MODEL || provider.defaults?.embeddingModel);
 
   // Production default: PROVIDER_METRICS_ADAPTER actually inc's the prom-client
   // Counter/Histogram instances. Tests can inject NOOP_METRICS for silence

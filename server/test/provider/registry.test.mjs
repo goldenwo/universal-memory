@@ -25,3 +25,9 @@ test('getProvider(name) returns the module, throws on unknown', () => {
   assert.equal(getProvider('openai').providerName, 'openai');
   assert.throws(() => getProvider('bogus'), /unknown provider/);
 });
+
+test('a provider whose vector size is measured (skipModelValidation) does not state one to mem0', () => {
+  const measured = Object.entries(providers).filter(([, p]) => p.supports.embeddings && p.defaults.skipModelValidation);
+  assert.ok(measured.some(([name]) => name === 'ollama'));
+  for (const [name, p] of measured) assert.equal('embeddingDims' in p.embedderConfig({}).config, false, name);
+});

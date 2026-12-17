@@ -85,7 +85,7 @@ import { obsFallback, safeLog } from './lib/obs-fallback.mjs';
 import { withRequestContext, currentRequestId } from './lib/request-context.mjs';
 import { registry, httpRequestsTotal, httpRequestDurationSeconds, mcpToolCallsTotal, umMcpAuthBranchTotal, umOauthRegistrationsTotal, umOauthConsentTotal, umOauthIdpTotal, umOauthTokenGrantsTotal, umBouncerTotal } from './lib/metrics.mjs';
 import { generateOpenAPISpec, generateCustomGPTActionsSpec } from './openapi.mjs';
-import { getEmbedderConfig } from './lib/embed.mjs';
+import { getEmbedderConfig, expectedEmbeddingDim } from './lib/embed.mjs';
 import { getFactsLlmConfig } from './lib/facts.mjs';
 import { validateSummarizerConfig, validateBootEnv } from './lib/startup-validation.mjs';
 import { protectedResourceMetadata, authorizationServerMetadata } from './lib/oauth/metadata.mjs';
@@ -100,7 +100,6 @@ import { isAllowedRegistrationRedirect } from './lib/oauth/redirects.mjs';
 import { getProvider } from './lib/provider/registry.mjs';
 import { filterSystemDocs, filterSystemDocsByTopLevelId } from './lib/system-docs.mjs';
 import { createStampClient } from './lib/embedding-stamp.mjs';
-import { priceFor } from './lib/pricing.mjs';
 import { umAdd } from './lib/add.mjs';
 import { noteTemporalQuery, noteRecallSearch, noteQueryShape } from './lib/recall-telemetry.mjs';
 import { classifyQueryShape } from './lib/query-shape.mjs';
@@ -313,9 +312,10 @@ let memory;
 export async function initMemoryWithGuard({ memory, stamp, log, env, exit = process.exit, embedder } = {}) {
   // Derive expected shape from env+pricing. Pricing is the canonical source for
   // dim per (provider, model) — see spec §6.1 + DE4 plan note ("DE5 owns the
-  // env→shape derivation"). priceFor returns { ..., dim?: number } for embed
-  // entries; if dim is missing we fail-fast below (I3) rather than letting
-  // {dim: undefined} pollute the stamp.
+  // env→shape derivation") — except for a self-hosted model, which no table can
+  // list: its size is the one mem0 measured when it opened the collection. If dim
+  // is unknown we fail-fast below (I3) rather than letting {dim: undefined}
+  // pollute the stamp.
   const provider = env?.UM_EMBEDDING_PROVIDER || 'openai';
   // Pull the per-provider default from the registry so non-openai operators who
   // omit UM_EMBEDDING_MODEL still get the right model (rather than `undefined`,
@@ -328,17 +328,28 @@ export async function initMemoryWithGuard({ memory, stamp, log, env, exit = proc
   try { providerDef = getProvider(provider); } catch { providerDef = undefined; }
   const model = env?.UM_EMBEDDING_MODEL || providerDef?.defaults?.embeddingModel;
   // I3 (DE5 review fix): gate undefined-dim BEFORE stamp.read(). If the pricing
-  // registry has no entry for (provider, model), `priceFor(...).dim` is
+  // registry has no entry for (provider, model), the expected dim is
   // undefined — and writing {dim: undefined} to the stamp on the null branch
   // would silently bypass the guard on subsequent restarts (undefined ===
   // undefined → 'match'). Fail-fast tells the operator to fix the registry
   // gap before booting rather than inviting a future silent drift.
-  const expectedDim = priceFor(provider, model)?.dim;
-  if (typeof expectedDim !== 'number') {
-    log.fatal(
-      { code: 'PRICING_REGISTRY_DIM_MISSING', provider, model },
-      `[mem0-mcp] FATAL: pricing registry has no dim for ${provider}/${model}; add it to server/lib/pricing.mjs before booting`,
-    );
+  const expectedDim = await expectedEmbeddingDim({
+    provider,
+    model,
+    measure: () => memory?.config?.vectorStore?.config?.dimension,
+  });
+  if (expectedDim === undefined) {
+    if (providerDef?.defaults?.skipModelValidation) {
+      log.fatal(
+        { code: 'EMBEDDING_DIM_UNMEASURED', provider, model },
+        `[mem0-mcp] FATAL: could not measure the vector size of ${provider}/${model}; check that UM_EMBEDDING_MODEL names an embedding model`,
+      );
+    } else {
+      log.fatal(
+        { code: 'PRICING_REGISTRY_DIM_MISSING', provider, model },
+        `[mem0-mcp] FATAL: pricing registry has no dim for ${provider}/${model}; add it to server/lib/pricing.mjs before booting`,
+      );
+    }
     return exit(1);
   }
   const expected = { provider, model, dim: expectedDim };
@@ -488,7 +499,10 @@ export async function initMemory() {
 				throw err;
 			}
 			if (i === MAX_ATTEMPTS) {
-				console.error(`[mem0-mcp] FATAL: Qdrant unreachable after ${MAX_ATTEMPTS} attempts: ${err.message}`);
+				// mem0 measures a self-hosted embedding model inside the same init, before it
+				// touches Qdrant, so a daemon that is down also ends here.
+				const what = err.message.startsWith('Failed to auto-detect embedding dimension') ? 'embedding model' : 'Qdrant';
+				console.error(`[mem0-mcp] FATAL: ${what} unreachable after ${MAX_ATTEMPTS} attempts: ${err.message}`);
 				throw err;
 			}
 			await new Promise((r) => setTimeout(r, 2000));

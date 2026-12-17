@@ -166,7 +166,8 @@ export function validateOAuthConfig(env) {
  * (skip-on-missing). Providers that declare `defaults.skipModelValidation`
  * (e.g. ollama — pulled models are user-managed locally and not enumerated
  * in PRICING) are exempt; future LM Studio / llama.cpp / vllm modules can
- * opt in via the same registry flag rather than touching this validator.
+ * opt in via the same registry flag rather than touching this validator
+ * (what else the flag means is written where ollama.mjs declares it).
  * Unknown providers are silently skipped — `validateProviderSupport` (DE6)
  * owns the unknown-provider error path; this keeps DE7 self-contained and
  * order-independent. Reads PRICING[provider].models[model] directly (matches
