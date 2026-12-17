@@ -287,7 +287,7 @@ let memory;
 
 // What a boot that refuses the collection tells the operator to run.
 const REINDEX_HINT =
-  'Run `um-cli reindex --confirm` to migrate. From a checkout, with this server stopped: `npm ci` in server/, then ' +
+  'To reindex, stop this server and run from a checkout of the repository: `npm ci` in server/, then ' +
   '`node --env-file=server/.env cli/reindex.mjs --confirm --no-server-probe`.';
 
 /**
@@ -367,8 +367,10 @@ export async function initMemoryWithGuard({ memory, stamp, log, env, exit = proc
   // mismatch branch below.
   if (sizeError && (actual === null || stamp.compare(actual, expected) === 'match')) {
     const advice = actual === null
-      ? REINDEX_HINT
-      : 'Its embedding stamp matches the configuration, so a reindex would change nothing.';
+      ? `If the collection holds memories, they need a reindex. ${REINDEX_HINT} ` +
+        'If it is an empty leftover of a start that failed, set QDRANT_COLLECTION to a new name instead.'
+      : 'Its embedding stamp matches the configuration, so a reindex would change nothing. To start, set ' +
+        'QDRANT_COLLECTION to a new name; this collection stays as it is and its memories are not copied.';
     log.fatal(
       { code: 'EMBEDDING_SIZE_MISMATCH', stamped: actual, configured: expected },
       `[mem0-mcp] FATAL: ${sizeError.message}. Configured: ${provider}/${model}. ${advice}`,

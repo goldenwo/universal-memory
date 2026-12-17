@@ -16,22 +16,30 @@
 
 import { ProviderError } from './errors.mjs';
 import { FACTS_SYSTEM_PROMPT } from './facts-prompt.mjs';
+import { listedVectorSize } from '../pricing.mjs';
 
 export const providerName = 'google';
 
 export const supports = { embeddings: true, summarizer: true, facts: true };
+
+const DEFAULT_EMBEDDING_MODEL = 'gemini-embedding-2';
 
 export const defaults = {
   // 2026-10-23: Google's named replacements for gemini-2.0-flash (shut down 2026-06-01) and
   // text-embedding-004 (2026-01-14). gemini-embedding-2 returns 3072 dims when embedContent
   // sends no outputDimensionality (embed() below sends none). Not exercised live: the Gemini
   // account has been at quota 0 since 2026-05-01 (FIN1). A text-embedding-004 collection
-  // mismatches this stamp at boot and needs `um-cli reindex --confirm`.
+  // mismatches this stamp at boot and needs a reindex (cli/reindex.mjs).
   summarizerModel: 'gemini-3.6-flash',
-  embeddingModel: 'gemini-embedding-2',
-  embeddingDim: 3072,
+  embeddingModel: DEFAULT_EMBEDDING_MODEL,
+  embeddingDim: listedVectorSize(providerName, DEFAULT_EMBEDDING_MODEL),
   factsModel: 'gemini-3.6-flash',
 };
+
+// The pricing table is the one place that lists vector sizes. A model it does not list still
+// gets a stated size (the default's): without one mem0 would measure the model with a paid call,
+// and the boot guard refuses an unlisted model anyway.
+const embeddingDimOf = (model) => listedVectorSize(providerName, model) ?? defaults.embeddingDim;
 
 // @google/genai 3.x sends Gemini Developer API calls to v1 unless told otherwise; 2.x sent
 // v1beta. Stay on v1beta, the version every call here has used, so the SDK bump changes
@@ -57,14 +65,15 @@ export function validateKeyFormat(key) {
 }
 
 export function embedderConfig(env) {
+  const model = env.UM_EMBEDDING_MODEL || defaults.embeddingModel;
   return {
     provider: 'google',
     config: {
-      model: env.UM_EMBEDDING_MODEL || defaults.embeddingModel,
+      model,
       apiKey: resolveApiKey(env),
       // Pre-set the dimension so mem0 doesn't auto-detect at boot — see
       // the parallel comment in provider/openai.mjs for the rationale.
-      embeddingDims: defaults.embeddingDim,
+      embeddingDims: embeddingDimOf(model),
     },
   };
 }
@@ -213,7 +222,7 @@ export async function embed(text, opts = {}) {
   const { client: providedClient, env = process.env, model = defaults.embeddingModel } = opts;
   if (env.UM_TEST_MOCK_SDK === '1') {
     return {
-      vector: new Array(defaults.embeddingDim).fill(0),
+      vector: new Array(embeddingDimOf(model)).fill(0),
       usage: { tokensIn: 5, tokensOut: 0 },
     };
   }

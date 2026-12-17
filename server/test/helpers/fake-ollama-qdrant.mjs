@@ -35,24 +35,36 @@ export function fakeOllama({ models, pulled = Object.keys(models) }) {
  */
 export function fakeQdrant({ createMs = 0 } = {}) {
   const collections = new Map();
+  const aliases = new Map();
   const meets = (point) => (c) => point.payload[c.key] === c.match.value;
   const matching = (held, { must = [], must_not: mustNot = [] } = {}) => [...held.points.values()]
     .filter((p) => must.every(meets(p)) && !mustNot.some(meets(p)));
   const handle = async (method, pathname, body) => {
     const [, root, name, ...rest] = pathname.split('/');
     const ok = (result) => json({ result, status: 'ok', time: 0 });
-    if (root === 'aliases') return ok({ aliases: [] });
+    if (root === 'aliases') return ok({ aliases: [...aliases].map(([alias_name, collection_name]) => ({ alias_name, collection_name })) });
     if (root !== 'collections') return json({ title: 'qdrant', version: '1.18.0' });
     if (name === undefined && method === 'GET') return ok({ collections: [...collections.keys()].map((n) => ({ name: n })) });
     const fail = (status, error) => json({ status: { error }, time: 0 }, status);
+    if (name === 'aliases' && method === 'POST') {
+      for (const { create_alias: made, delete_alias: gone } of body.actions) {
+        if (gone) aliases.delete(gone.alias_name);
+        if (!made) continue;
+        if (collections.has(made.alias_name)) return fail(409, `Collection \`${made.alias_name}\` already exists!`);
+        aliases.set(made.alias_name, made.collection_name);
+      }
+      return ok(true);
+    }
     const op = rest.join('/');
+    if (op === '' && method === 'DELETE') return ok(collections.delete(name));
+    if (op === 'exists') return ok({ exists: collections.has(aliases.get(name) ?? name) });
     if (op === '' && method === 'PUT') {
       if (createMs) await new Promise((r) => { setTimeout(r, createMs); });
       if (collections.has(name)) return fail(409, `Collection \`${name}\` already exists!`);
       collections.set(name, { size: body.vectors.size, points: new Map() });
       return ok(true);
     }
-    const held = collections.get(name);
+    const held = collections.get(aliases.get(name) ?? name);
     if (!held) return fail(404, `Collection \`${name}\` doesn't exist!`);
     if (op === '') return ok({ config: { params: { vectors: { size: held.size }, sparse_vectors: { bm25: {} } } } });
     if (op === 'index') return ok({ operation_id: 0, status: 'completed' });
@@ -65,6 +77,9 @@ export function fakeQdrant({ createMs = 0 } = {}) {
       }
       return ok({ operation_id: 0, status: 'completed' });
     }
+    if (op === 'points/search') {
+      return body.vector.length === held.size ? ok([]) : fail(400, `Vector dimension error: expected dim: ${held.size}, got ${body.vector.length}`);
+    }
     if (op === 'points/scroll') return ok({ points: matching(held, body.filter), next_page_offset: null });
     if (op === 'points/count') return ok({ count: matching(held, body.filter).length });
     return fail(500, `unexpected ${method} ${pathname}`);
@@ -74,13 +89,15 @@ export function fakeQdrant({ createMs = 0 } = {}) {
 
 /**
  * Points fetch and process.env at the fakes until the returned function is called. `env` is laid
- * over Ollama-everywhere defaults; an `undefined` value unsets the variable. `requests` collects
- * every URL asked for. Any other host fails the way an unreachable one does.
+ * over Ollama-everywhere defaults; an `undefined` value unsets the variable. `hosts` adds more
+ * answers, as { origin: (pathname, body) => Response }. `requests` collects every URL asked for.
+ * Any other host fails the way an unreachable one does.
  *
- * Not for openai embeddings: mem0 bundles its own OpenAI client, which uses node-fetch, so its
- * calls would leave the machine.
+ * Not enough for openai embeddings: mem0 bundles its own OpenAI client, which uses node-fetch, so
+ * its calls would leave the machine. Point OPENAI_BASE_URL at a loopback server for those, as
+ * init-memory-model-size.test.mjs does.
  */
-export function useFakeNetwork(t, { ollama, qdrant, env: overrides = {} }) {
+export function useFakeNetwork(t, { ollama, qdrant, hosts = {}, env: overrides = {} }) {
   const env = {
     UM_EMBEDDING_PROVIDER: 'ollama',
     UM_FACTS_PROVIDER: 'ollama',
@@ -110,6 +127,7 @@ export function useFakeNetwork(t, { ollama, qdrant, env: overrides = {} }) {
     const body = text ? JSON.parse(text) : undefined;
     if (url.origin === OLLAMA) return ollama(url.pathname, body);
     if (url.origin === QDRANT) return qdrant.handle(req.method, url.pathname, body);
+    if (hosts[url.origin]) return hosts[url.origin](url.pathname, body);
     throw new TypeError(`fetch failed: ${url.origin} is not part of this test`);
   });
   return {

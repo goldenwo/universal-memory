@@ -338,21 +338,7 @@ export async function resolveTargetDim({ env, memory }) {
       'Check UM_EMBEDDING_MODEL, or add the model to server/lib/pricing.mjs',
     );
   }
-  requireServerSize({ env, provider, model, dim });
   return dim;
-}
-
-/**
- * Refuses a size the server would not open the collection at. The provider config states one for
- * every provider that is not measured, and mem0 holds the collection to it.
- */
-function requireServerSize({ env, provider, model, dim }) {
-  const stated = getEmbedderConfig(env).config.embeddingDims;
-  if (stated === undefined || stated === dim) return;
-  throw new Error(
-    `the server opens its collection with vectors of size ${stated}, but the size recorded for ` +
-    `${provider}/${model} is ${dim}: it would not start on the result. Nothing was changed`,
-  );
 }
 
 /**
@@ -1045,7 +1031,6 @@ export async function runReindex(opts) {
         `${env.UM_EMBEDDING_PROVIDER}/${env.UM_EMBEDDING_MODEL}; set it back, or run without --resume to start over`,
       );
     }
-    requireServerSize({ env, ...to });
     if (state.phase_completed >= 2 && state.phase_completed < 5 && !state.fingerprint) {
       throw new Error('the checkpoint is from a version that could not finish a reindex; run again without --resume to start over');
     }

@@ -89,7 +89,7 @@ const SCHEMAS = {
     type: 'string',
     enum: EMBED_PROVIDERS,
     description:
-      'Embedding provider for the vector index. Drives UM_EMBEDDING_PROVIDER. Must implement embeddings (anthropic excluded — no first-party embeds API). Switching providers requires `um-cli reindex` (spec §5.6, §6).',
+      'Embedding provider for the vector index. Drives UM_EMBEDDING_PROVIDER. Must implement embeddings (anthropic excluded — no first-party embeds API). Switching providers requires a reindex: `node cli/reindex.mjs --help` in a checkout (spec §5.6, §6).',
   },
 
   SummarizerProvider: {

@@ -18,7 +18,7 @@
  */
 
 import { providers, getProvider, supportingProviders } from './provider/registry.mjs';
-import { computeCost, priceFor } from './pricing.mjs';
+import { computeCost, isVectorSize, listedVectorSize } from './pricing.mjs';
 import { PROVIDER_METRICS, NOOP_METRICS, PROVIDER_METRICS_ADAPTER, SURFACES } from './metrics.mjs';
 
 export const EMBEDDING_BACKENDS = Object.fromEntries(
@@ -48,17 +48,14 @@ export function getEmbedderConfig(env) {
  * @returns {Promise<number|undefined>} undefined = not known; never write it to a stamp
  */
 export async function expectedEmbeddingDim({ provider, model, measure }) {
-  const listed = priceFor(provider, model).dim;
-  if (isVectorSize(listed)) return listed;
+  const listed = listedVectorSize(provider, model);
+  if (listed !== undefined) return listed;
   if (!providers[provider]?.defaults?.skipModelValidation) return undefined;
   const size = await measure();
   return isVectorSize(size) ? size : undefined;
 }
 
-/** What may stand as `dim` in an embedding stamp. */
-export function isVectorSize(dim) {
-  return Number.isInteger(dim) && dim > 0;
-}
+export { isVectorSize };
 
 /**
  * Embed text via the selected provider, emitting um_provider_* metrics

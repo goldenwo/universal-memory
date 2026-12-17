@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as google from '../../lib/provider/google.mjs';
+import { PRICING } from '../../lib/pricing.mjs';
 
 test('exports providerName and supports table', () => {
   assert.equal(google.providerName, 'google');
@@ -120,6 +121,26 @@ test('embed calls injected client and returns { vector, usage }', async () => {
   const result = await google.embed('hello', { client: fakeClient, model: 'text-embedding-004' });
   assert.equal(result.vector.length, 768);
   assert.equal(result.usage.tokensIn, 0);  // google embed API doesn't return tokenCount on every model
+});
+
+test('embedderConfig states the configured model\'s own vector size', () => {
+  const dims = (env) => google.embedderConfig(env).config.embeddingDims;
+  assert.equal(dims({ UM_EMBEDDING_MODEL: 'text-embedding-004' }), 768);
+  assert.equal(dims({ UM_EMBEDDING_MODEL: 'gemini-embedding-2' }), 3072);
+  assert.equal(dims({}), 3072);
+  assert.equal(google.embedderConfig({ UM_EMBEDDING_MODEL: '' }).config.model, 'gemini-embedding-2');
+});
+
+test('embedderConfig always states a size: without one mem0 measures it with a paid call', (t) => {
+  assert.equal(google.embedderConfig({ UM_EMBEDDING_MODEL: 'not-listed' }).config.embeddingDims, 3072);
+  PRICING.google.models['listed-at-0'] = { in: 0, out: 0, type: 'embed', dim: 0 }; // mem0 reads 0 as "not stated"
+  t.after(() => { delete PRICING.google.models['listed-at-0']; });
+  assert.equal(google.embedderConfig({ UM_EMBEDDING_MODEL: 'listed-at-0' }).config.embeddingDims, 3072);
+});
+
+test('embed UM_TEST_MOCK_SDK=1 returns the size embedderConfig states for the same model', async () => {
+  const result = await google.embed('text', { env: { UM_TEST_MOCK_SDK: '1' }, model: 'text-embedding-004' });
+  assert.equal(result.vector.length, 768);
 });
 
 test('embed UM_TEST_MOCK_SDK=1 short-circuits to canned vector', async () => {
