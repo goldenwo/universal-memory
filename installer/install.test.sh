@@ -637,6 +637,36 @@ if [ "$TF22_EXIT" -eq 0 ]; then pass "T-FLAGS-22: ollama path skips key guard"; 
 if grep -q "delegate: server/install.sh" <<<"$TF22_OUT"; then pass "T-FLAGS-22: server delegated under ollama config"; else fail "T-FLAGS-22: server not delegated (got: $TF22_OUT)"; fi
 rm -rf "$TF22"
 
+# ─── T-FLAGS-22B: --yes over an existing install reads its providers ─────────
+# The key guard looked only at the environment, so a plain `--yes` re-run of an
+# Ollama install was refused for a missing OpenAI key. server/install.sh keeps
+# the providers, and the Anthropic and Google keys, that server/.env has. It
+# takes the OpenAI key from the environment only, so that one is still required.
+echo ""
+echo "=== T-FLAGS-22B: --yes re-run reads the providers in server/.env ==="
+TF22B=$(mktemp -d)
+make_stubs "$TF22B/bin"; mkdir -p "$TF22B/repo/server" "$TF22B/repo/.git"
+# _tf22b <label> <refusal, or empty for accepted> <.env text> [VAR=value ...]
+_tf22b() {
+  local label="$1" want="$2" out rc=0; printf '%b' "$3" > "$TF22B/repo/server/.env"; shift 3
+  out=$(env -i PATH="$TF22B/bin:/usr/bin:/bin" HOME="$TF22B/fakehome" UM_DRY_RUN=1 \
+    UM_INSTALL_DIR="$TF22B/repo" "$@" bash "$INSTALLER" --server --yes 2>&1) || rc=$?
+  if [ -z "$want" ]; then
+    if [ "$rc" -eq 0 ] && grep -q "delegate: server/install.sh" <<<"$out"; then pass "T-FLAGS-22B: $label"; else fail "T-FLAGS-22B: $label (exit $rc: $out)"; fi
+  elif [ "$rc" -ne 0 ] && grep -qF -- "$want" <<<"$out"; then pass "T-FLAGS-22B: $label"; else fail "T-FLAGS-22B: $label (exit $rc: $out)"; fi
+}
+TF22B_OLLAMA='UM_EMBEDDING_PROVIDER=ollama\nUM_SUMMARIZER_PROVIDER=ollama\nUM_FACTS_PROVIDER=ollama\n'
+_tf22b "an Ollama install needs no key" "" "$TF22B_OLLAMA"
+_tf22b "quotes, comments and export are read as compose reads them" "" \
+  'UM_EMBEDDING_PROVIDER=openai\nUM_EMBEDDING_PROVIDER="ollama" # local\nexport UM_SUMMARIZER_PROVIDER=ollama\r\n  UM_FACTS_PROVIDER = ollama\n'
+_tf22b "a key already in server/.env counts" "" \
+  'UM_EMBEDDING_PROVIDER=google\nGOOGLE_API_KEY=AIzaX\nUM_SUMMARIZER_PROVIDER=anthropic\nUM_ANTHROPIC_API_KEY=sk-ant-x\nUM_FACTS_PROVIDER=ollama\n'
+_tf22b "a key missing from both is named" "anthropic: set UM_ANTHROPIC_API_KEY" \
+  'UM_EMBEDDING_PROVIDER=ollama\nUM_SUMMARIZER_PROVIDER=anthropic\nANTHROPIC_API_KEY=\nUM_FACTS_PROVIDER=ollama\n'
+_tf22b "an exported provider beats server/.env" "openai: set UM_OPENAI_API_KEY" "$TF22B_OLLAMA" UM_FACTS_PROVIDER=openai
+_tf22b "the OpenAI key must still be exported" "openai: set UM_OPENAI_API_KEY" 'OPENAI_API_KEY=sk-in-the-file\n'
+rm -rf "$TF22B"
+
 # ─── T-WIZ-PREREQ: the wizard stops at a missing prerequisite before asking more ──
 # The 2026-10-14 clean-room install: the wizard printed "✗ python3 not found",
 # then asked for the component, the vault, the provider and "Proceed?", and only

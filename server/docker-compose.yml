@@ -94,3 +94,59 @@ services:
       - "${MEM0_MCP_PORT:-127.0.0.1:6335}:6335"
     depends_on:
       - qdrant
+
+  # Ollama on this machine, when Docker runs natively on Linux. Off everywhere
+  # else: install.sh turns it on with COMPOSE_PROFILES=ollama-relay in .env.
+  #
+  # OLLAMA_HOST in .env is read inside the container, where localhost is the
+  # container, so it names the host as host.docker.internal. Docker Desktop
+  # answers that name itself and reaches a program that listens only on
+  # 127.0.0.1. A native Linux engine does neither, and 127.0.0.1 is where Ollama
+  # listens by default. The usual advice (an `extra_hosts` alias, plus Ollama on
+  # 0.0.0.0, plus a firewall rule) is three steps for the user and opens Ollama,
+  # which has no login, to the LAN.
+  #
+  # Instead two small copies of bin/ollama-relay.mjs pass the connection along:
+  # `ollama-relay` carries the name on the compose network, `ollama-relay-host`
+  # sits on the host's network, and they meet at a unix socket in
+  # ./data/ollama-relay. Neither opens a port on the host.
+  #
+  # A profile, not `replicas: 0`: compose pulls a service's image even at scale 0.
+  # env_file, not `environment: OLLAMA_HOST: ${OLLAMA_HOST}`: Ollama users export
+  # OLLAMA_HOST for Ollama itself (0.0.0.0, say), and the shell beats .env in an
+  # interpolation, so the relay and the server would disagree on the port.
+  # DAC_OVERRIDE: root without it cannot read a checkout cloned under umask 077.
+  # Pinned by test/compose-contract.test.mjs.
+  ollama-relay-host:
+    profiles: [ollama-relay]
+    image: ${UM_IMAGE:-ghcr.io/goldenwo/universal-memory-server:${UM_VERSION:-latest}}
+    restart: unless-stopped
+    env_file: .env
+    network_mode: host
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    read_only: true
+    entrypoint: ["node", "/ollama-relay.mjs"]
+    command: ["host"]
+    volumes:
+      - ./bin/ollama-relay.mjs:/ollama-relay.mjs:ro
+      - ./data/ollama-relay:/run/ollama-relay
+
+  ollama-relay:
+    profiles: [ollama-relay]
+    image: ${UM_IMAGE:-ghcr.io/goldenwo/universal-memory-server:${UM_VERSION:-latest}}
+    restart: unless-stopped
+    env_file: .env
+    networks:
+      default:
+        aliases: [host.docker.internal]
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    read_only: true
+    entrypoint: ["node", "/ollama-relay.mjs"]
+    command: ["network"]
+    volumes:
+      - ./bin/ollama-relay.mjs:/ollama-relay.mjs:ro
+      - ./data/ollama-relay:/run/ollama-relay

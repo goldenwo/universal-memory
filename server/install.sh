@@ -168,6 +168,26 @@ _um_env_file_value() {
 	_um_env_value "$_raw"
 }
 
+# For each KEY given: when the environment does not set it, take the value .env
+# has, so a re-run keeps what an earlier run or the operator put there.
+_um_keep_from_env_file() {
+	local _kf_k _kf_v
+	for _kf_k in "$@"; do
+		[ -z "${!_kf_k:-}" ] || continue
+		_kf_v=$(_um_env_file_value "$_kf_k")
+		if [ -n "$_kf_v" ]; then printf -v "$_kf_k" '%s' "$_kf_v"; export "${_kf_k?}"; fi
+	done
+}
+
+# Does embedding, summarizing or fact extraction run on provider $1? Unset means
+# openai, as the server reads it.
+_um_uses() {
+	case " ${UM_EMBEDDING_PROVIDER:-openai} ${UM_SUMMARIZER_PROVIDER:-openai} ${UM_FACTS_PROVIDER:-openai} " in
+		*" $1 "*) return 0 ;;
+	esac
+	return 1
+}
+
 # Load .env WITHOUT clobbering vars the caller explicitly exported (tests pass
 # UM_VAULT_DIR / MEM0_MCP_PORT directly, and an explicit export must win over
 # the file). Malformed lines are skipped with a warning rather than aborting.
@@ -507,9 +527,18 @@ if [ "${1:-}" = "--verify" ]; then
   _ev_ok=1
   _ev_msg=""
   [ -n "${UM_VAULT_DIR:-}" ] || { _ev_ok=0; _ev_msg="UM_VAULT_DIR missing"; }
-  [ -n "${UM_OPENAI_API_KEY:-${OPENAI_API_KEY:-}}" ] || { _ev_ok=0; _ev_msg="${_ev_msg:+$_ev_msg, }UM_OPENAI_API_KEY/OPENAI_API_KEY missing"; }
+  # A key for each provider in use; ollama needs none.
+  _ev_keys=""
+  _ev_need() { # <provider> <key names> <value found>
+    _um_uses "$1" || return 0
+    _ev_keys+=", ${2%%/*}"
+    [ -n "$3" ] || { _ev_ok=0; _ev_msg="${_ev_msg:+$_ev_msg, }$2 missing"; }
+  }
+  _ev_need openai    "UM_OPENAI_API_KEY/OPENAI_API_KEY"       "${UM_OPENAI_API_KEY:-${OPENAI_API_KEY:-}}"
+  _ev_need anthropic "UM_ANTHROPIC_API_KEY/ANTHROPIC_API_KEY" "${UM_ANTHROPIC_API_KEY:-${ANTHROPIC_API_KEY:-}}"
+  _ev_need google    "UM_GOOGLE_API_KEY/GOOGLE_API_KEY/GEMINI_API_KEY" "${UM_GOOGLE_API_KEY:-${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}}"
   if [ "$_ev_ok" = "1" ]; then
-    _vpass "env-vars" "UM_VAULT_DIR, UM_OPENAI_API_KEY"
+    _vpass "env-vars" "UM_VAULT_DIR$_ev_keys"
   else
     _vfail "env-vars" "$_ev_msg. Add the missing value(s) to server/.env or re-run install.sh."
     _verify_fail=1
@@ -1348,11 +1377,106 @@ prompt() {
 	eval "export $var"
 }
 
+# ─── Model providers ─────────────────────────────────────────────────────────
+# The container's configuration is .env, so whatever the wizard or the caller
+# exported has to be written there. _UM_PROVIDER_VARS names the settings the
+# writer adds to its fixed list, and the carry-over of other keys then skips: the
+# provider of each surface, what the chosen ones need, and COMPOSE_PROFILES when
+# the Ollama relay is in it or was. An export wins over .env, except for
+# COMPOSE_PROFILES. A provider nobody chose adds nothing (Claude Code users export
+# ANTHROPIC_API_KEY, Ollama users OLLAMA_HOST). The key names are the server's
+# (`requires` in lib/provider/*.mjs; test/lint/installer-key-names.test.mjs).
+_UM_PROVIDER_VARS=(UM_EMBEDDING_PROVIDER UM_SUMMARIZER_PROVIDER UM_FACTS_PROVIDER)
+_um_keep_from_env_file "${_UM_PROVIDER_VARS[@]}"
+if _um_uses anthropic; then _UM_PROVIDER_VARS+=(UM_ANTHROPIC_API_KEY ANTHROPIC_API_KEY); fi
+if _um_uses google; then _UM_PROVIDER_VARS+=(UM_GOOGLE_API_KEY GOOGLE_API_KEY GEMINI_API_KEY); fi
+# Again, now for the keys: [O]verwrite has no backup to carry them over from.
+_um_keep_from_env_file "${_UM_PROVIDER_VARS[@]}"
+# A model only when exported: one in .env may be the old provider's, and the
+# carry-over decides about it.
+_UM_PROVIDER_VARS+=(UM_EMBEDDING_MODEL UM_SUMMARIZER_MODEL UM_FACTS_MODEL)
+
+# Vectors of one embedding model do not fit those of another, and the server
+# refuses to start on a mix (initMemoryWithGuard in mem0-mcp-http.mjs).
+if [ -f "$ENV_FILE" ]; then
+	_um_embed_before=$(_um_env_file_value UM_EMBEDDING_PROVIDER); _um_embed_before="${_um_embed_before:-openai}"
+	if [ "$_um_embed_before" != "${UM_EMBEDDING_PROVIDER:-openai}" ]; then
+		warn "Embeddings change from $_um_embed_before to ${UM_EMBEDDING_PROVIDER:-openai}. If this install already holds memories, the server will not start until they are reindexed; its log gives the command."
+		_um_embed_model=$(_um_env_file_value UM_EMBEDDING_MODEL)
+		warn "  To leave embeddings as they were, run this again with UM_EMBEDDING_PROVIDER=$_um_embed_before${_um_embed_model:+ UM_EMBEDDING_MODEL=$_um_embed_model}."
+	fi
+fi
+
+# Set OLLAMA_HOST to the address the container uses for the Ollama at $1, which
+# is an address as seen from this machine: a URL, or Ollama's own syntax (no
+# scheme, port 11434 unless given, 0.0.0.0 for every interface). Another
+# machine's address is the same from both. This machine's own has to name the
+# host instead, because localhost in there is the container.
+_um_ollama_for_container() {
+	local _u="${1%/}"
+	case "$_u" in ::|::1) _u="[$_u]" ;; :*) _u="localhost$_u" ;; esac
+	case "$_u" in
+		*://*) ;;
+		*) [[ "$_u" =~ :[0-9]+$ ]] || _u="$_u:11434"
+		   _u="http://$_u" ;;
+	esac
+	OLLAMA_HOST="$_u"
+	local _re='^(https?://)(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|host\.docker\.internal)(:[0-9]+)?(/.*)?$'
+	[[ "$_u" =~ $_re ]] || return 0
+	OLLAMA_HOST="${BASH_REMATCH[1]}host.docker.internal${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+}
+
+_um_relay=0
+if _um_uses ollama; then
+	_um_ollama_before=$(_um_env_file_value OLLAMA_HOST)
+	# The address already in .env is the container's. Read the same way, so that a
+	# localhost in there (the old .env.example's default) becomes one that works.
+	_um_ollama_for_container "${OLLAMA_HOST:-${_um_ollama_before:-http://localhost:11434}}"
+	# Docker Desktop answers host.docker.internal and reaches a program that
+	# listens only on 127.0.0.1. A native Linux engine does neither, and that is
+	# where Ollama listens by default, so there compose runs a relay
+	# (docker-compose.yml, ollama-relay-host).
+	if [[ "$OLLAMA_HOST" == *://host.docker.internal* ]] && [ "$(uname -s)" = "Linux" ]; then
+		_um_engine=$(docker info --format '{{.OperatingSystem}}' 2>/dev/null || true)
+		if [ "$_um_engine" != "Docker Desktop" ]; then _um_relay=1; fi
+		# Only --skip-docker gets this far without it.
+		if [ -z "$_um_engine" ]; then
+			warn "Docker did not answer, so this takes it for a native Linux engine. If it is Docker Desktop, run this installer again once it is up."
+		fi
+	fi
+	if [ -n "$_um_ollama_before" ] && [ "$_um_ollama_before" != "$OLLAMA_HOST" ]; then
+		info "Ollama address changed: was $_um_ollama_before, now $OLLAMA_HOST."
+	fi
+	_UM_PROVIDER_VARS+=(OLLAMA_HOST)
+fi
+# ollama-relay in COMPOSE_PROFILES is this installer's to add and to take out
+# again; the operator's own profiles in .env stay. One exported in the shell is
+# left out of it: it may be there for another compose project.
+_um_had_relay=0 _um_profiles=""
+while IFS= read -r _p; do
+	case "$_p" in
+		'') ;;
+		ollama-relay) _um_had_relay=1 ;;
+		*) _um_profiles+="$_p," ;;
+	esac
+done < <(_um_env_file_value COMPOSE_PROFILES | tr -s '[:space:],' '\n'; echo)
+if [ "$_um_relay" = 1 ]; then _um_profiles+="ollama-relay"; fi
+if [ "$_um_relay" = 1 ] || [ "$_um_had_relay" = 1 ]; then
+	# Exported for the compose calls below: the shell's value would beat .env's.
+	export COMPOSE_PROFILES="${_um_profiles%,}"
+	_UM_PROVIDER_VARS+=(COMPOSE_PROFILES)
+fi
+# Nothing runs on OpenAI: no key to ask for, and one already in .env stays.
+if ! _um_uses openai; then
+	_um_keep_from_env_file OPENAI_API_KEY UM_OPENAI_API_KEY
+	: "${OPENAI_API_KEY:=}"
+fi
+
 if [ "${UM_NONINTERACTIVE:-0}" = "1" ]; then
 	# --yes mode pre-populates defaults (including empty OPENAI_API_KEY) above.
 	# Only the stricter UM_NONINTERACTIVE=1 (without --yes) requires a real key.
 	if [ "${UM_YES:-0}" != "1" ]; then
-		: "${OPENAI_API_KEY:?UM_NONINTERACTIVE=1 but OPENAI_API_KEY is not set}"
+		if _um_uses openai; then : "${OPENAI_API_KEY:?UM_NONINTERACTIVE=1 but OPENAI_API_KEY is not set}"; fi
 		: "${MEM0_USER_ID:?UM_NONINTERACTIVE=1 but MEM0_USER_ID is not set}"
 	fi
 	MEM0_MCP_PORT="${MEM0_MCP_PORT:-6335}"
@@ -1366,7 +1490,7 @@ else
 	info "Collecting configuration (press Enter to accept a shown default)."
 	# $var names below are hardcoded literals from this script — never user input.
 	# Indirect expansion ("${!var:-}") and the eval inside prompt() are safe.
-	prompt OPENAI_API_KEY "OpenAI API key (input hidden)" "" 1
+	if _um_uses openai; then prompt OPENAI_API_KEY "OpenAI API key (input hidden)" "" 1; fi
 	prompt MEM0_USER_ID   "Memory namespace / user ID (any string; identifies this memory store)" "default" 0
 	prompt MEM0_MCP_PORT  "HTTP port to expose" "6335" 0
 
@@ -1381,10 +1505,13 @@ else
 fi
 
 # Basic sanity
-[[ "$OPENAI_API_KEY" == sk-* ]] || warn "OPENAI_API_KEY does not start with 'sk-' — continuing anyway."
+[[ "$OPENAI_API_KEY" == sk-* ]] || ! _um_uses openai || warn "OPENAI_API_KEY does not start with 'sk-' — continuing anyway."
 [[ "$MEM0_MCP_PORT" =~ ^[0-9]+$ ]] || fail "MEM0_MCP_PORT must be a number. Got: $MEM0_MCP_PORT"
 [[ "$OPENAI_API_KEY" =~ [[:space:]] ]] && fail "OPENAI_API_KEY contains whitespace — refusing to write to .env."
 [[ "$UM_OPENAI_API_KEY" =~ [[:space:]] ]] && fail "UM_OPENAI_API_KEY contains whitespace — refusing to write to .env."
+for _k in "${_UM_PROVIDER_VARS[@]}"; do
+	if [[ "${!_k:-}" =~ [[:space:]] ]]; then fail "$_k contains whitespace — refusing to write to .env."; fi
+done
 [[ "$MEM0_USER_ID" =~ [[:space:]] ]] && fail "MEM0_USER_ID contains whitespace — refusing to write to .env."
 [[ "$UM_VAULT_DIR" =~ [[:space:]] ]] && fail "UM_VAULT_DIR contains whitespace — refusing to write to .env."
 [[ "$UM_SUMMARY_ENABLED" =~ ^(true|false)$ ]] || fail "UM_SUMMARY_ENABLED must be 'true' or 'false'. Got: $UM_SUMMARY_ENABLED"
@@ -1399,14 +1526,7 @@ fi
 # not set them. The .env writer below emits ${UM_MOUNT_MODE:-ro} and
 # ${UM_MCP_WRITE_ENABLED:-false}, so without this a re-run of a capture-on
 # install silently turned capture back off.
-if [ -f "$ENV_FILE" ]; then
-	for _k in UM_MOUNT_MODE UM_MCP_WRITE_ENABLED; do
-		if [ -z "${!_k:-}" ]; then
-			_pv=$(_um_env_file_value "$_k")
-			if [ -n "$_pv" ]; then printf -v "$_k" '%s' "$_pv"; export "${_k?}"; fi
-		fi
-	done
-fi
+_um_keep_from_env_file UM_MOUNT_MODE UM_MCP_WRITE_ENABLED
 
 # ─── v0.5 env-override validation ────────────────────────────────────────────
 # UM_MOUNT_MODE / UM_MCP_WRITE_ENABLED / UM_CONTAINER_USER are advanced env
@@ -1516,7 +1636,7 @@ _validate_openai_key() {
 
 if [ "${UM_SKIP_KEY_VALIDATION:-0}" = "1" ]; then
 	info "UM_SKIP_KEY_VALIDATION=1 — skipping OpenAI key probe."
-else
+elif _um_uses openai; then
 	# Validate UM_OPENAI_API_KEY (used by hooks). Loop on 401 in interactive mode.
 	_key_to_validate="${UM_OPENAI_API_KEY:-}"
 	if [ -n "$_key_to_validate" ]; then
@@ -1589,6 +1709,11 @@ fi
 	printf 'UM_MOUNT_MODE=%s\n'         "${UM_MOUNT_MODE:-ro}"
 	printf 'UM_SUMMARY_ENABLED=%s\n'    "$UM_SUMMARY_ENABLED"
 	printf 'UM_OPENAI_API_KEY=%s\n'     "$UM_OPENAI_API_KEY"
+	# The chosen providers and what they need. Unset ones stay out of the file:
+	# the server's default for each surface is openai.
+	for _k in "${_UM_PROVIDER_VARS[@]}"; do
+		if [ -n "${!_k:-}" ]; then printf '%s=%s\n' "$_k" "${!_k}"; fi
+	done
 	printf 'UM_TEMPORAL_DECAY=%s\n'     "$UM_TEMPORAL_DECAY"
 	# UM_TEMPORAL_QUERY defaults to false (read-path temporal windows gated off).
 	# NOT prompted, so it uses the ${VAR:-default} form like UM_MOUNT_MODE above —
@@ -1769,6 +1894,21 @@ if [ -n "${BACKUP:-}" ] && [ -f "$BACKUP" ]; then
 		| awk '!seen[$0]++')
 	for _k in $_um_kept_keys_in_order; do
 		grep -qE "^[[:space:]]*(export[[:space:]]+)?${_k}[[:space:]]*=" "$ENV_FILE" && continue
+		# A model pinned for the provider a surface used before does not exist at
+		# the one it uses now.
+		case "$_k" in
+			UM_EMBEDDING_MODEL|UM_SUMMARIZER_MODEL|UM_FACTS_MODEL)
+				_p="${_k%_MODEL}_PROVIDER"
+				_v=$(_um_env_file_value "$_p" "$BACKUP"); _v="${_v:-openai}"
+				if [ "${!_p:-openai}" != "$_v" ]; then
+					_last=$(_um_env_file_value "$_k" "$BACKUP")
+					[ -z "$_last" ] || warn "Not carried over: $_k=$_last was a model of $_v, and $_p is now ${!_p:-openai}. Its default model is used."
+					continue
+				fi ;;
+			# Not in the new file because ollama-relay was all it held, and the
+			# "Model providers" part above took that out.
+			COMPOSE_PROFILES) [ "$_um_had_relay" = 0 ] || continue ;;
+		esac
 		_last=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${_k}[[:space:]]*=" "$BACKUP" | tail -1)
 		_last="${_last%$'\r'}"
 		_v="${_last#*=}"; _v="${_v#"${_v%%[![:space:]]*}"}"
@@ -1790,7 +1930,7 @@ if [ -n "${BACKUP:-}" ] && [ -f "$BACKUP" ]; then
 		} >> "$ENV_FILE"
 		info "Re-run kept ${#kept_keys[@]} settings this installer does not manage, from the previous .env: ${kept_keys[*]}"
 	fi
-	unset _um_kept_buffer _um_kept_keys_in_order _k _last _v
+	unset _um_kept_buffer _um_kept_keys_in_order _k _last _v _p
 fi
 
 # ─── Plugin install (v0.5: delegated to standalone scripts) ──────────────────
@@ -1818,11 +1958,13 @@ _UM_MARKER_END="# --- end universal-memory ---"
 # environment, writes the same one (it used to overwrite this choice with openai).
 # The message says what the value does, not where it came from: usually the
 # dispatcher picked it, and "from the environment" read as if the user had.
+_um_openai_note="requires UM_OPENAI_API_KEY"
+_um_uses openai || _um_openai_note="for um-preview only, which needs an OpenAI key or the claude CLI; the server summarizes with the provider you chose"
 if [ -n "${UM_SUMMARIZER:-}" ]; then
 	_um_summarizer_default="$UM_SUMMARIZER"
 	case "$UM_SUMMARIZER" in
 		claude-agent-sdk) info "Summaries: UM_SUMMARIZER=claude-agent-sdk (zero-cost, uses your existing Claude subscription)" ;;
-		openai)           info "Summaries: UM_SUMMARIZER=openai (requires UM_OPENAI_API_KEY)" ;;
+		openai)           info "Summaries: UM_SUMMARIZER=openai ($_um_openai_note)" ;;
 		*)                info "Summaries: UM_SUMMARIZER=$UM_SUMMARIZER" ;;
 	esac
 elif command -v claude >/dev/null 2>&1; then
@@ -1830,12 +1972,12 @@ elif command -v claude >/dev/null 2>&1; then
 	info "Claude CLI detected — defaulting UM_SUMMARIZER=claude-agent-sdk (zero-cost, uses your existing Claude subscription)"
 else
 	_um_summarizer_default="openai"
-	info "Claude CLI not detected — defaulting UM_SUMMARIZER=openai (requires UM_OPENAI_API_KEY)"
+	info "Claude CLI not detected — defaulting UM_SUMMARIZER=openai ($_um_openai_note)"
 	# B3: In --yes mode with no key AND no claude CLI, the user will have no
 	# working summarizer. Don't fail (the install is otherwise useful — raw
 	# captures still work), but warn loudly so they know summaries are off
 	# until they set UM_OPENAI_API_KEY or install the claude CLI.
-	if [ "${UM_YES:-0}" = "1" ] && [ -z "${UM_OPENAI_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
+	if [ "${UM_YES:-0}" = "1" ] && _um_uses openai && [ -z "${UM_OPENAI_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ]; then
 		warn "No OPENAI_API_KEY and no claude CLI detected — summaries will be skipped."
 		warn "To enable: set UM_OPENAI_API_KEY in your shell, or install the claude CLI, then re-run install.sh."
 	fi
@@ -1890,7 +2032,7 @@ _append_to_profile() {
 	local profile="$1"
 	local summarizer="$2"      # auto-detected summarizer default
 
-	info "Your OpenAI key stays in server/.env; it is not written to your shell profile (um-preview reads UM_OPENAI_API_KEY or OPENAI_API_KEY from your environment)."
+	_um_uses openai && info "Your OpenAI key stays in server/.env; it is not written to your shell profile (um-preview reads UM_OPENAI_API_KEY or OPENAI_API_KEY from your environment)."
 
 	if [ -z "$profile" ]; then
 		warn "Unknown shell; cannot update your shell profile automatically. Add manually:"
@@ -1990,6 +2132,11 @@ else
 			warn "Could not run the config check (exit $_UM_ENVCHECK_RC); starting anyway — the health check below still guards it." ;;
 	esac
 
+	# `up` brings the relay back where its profile is on. On its own it would leave
+	# an old one running when the profile was turned off, or when only
+	# bin/ollama-relay.mjs changed, which is mounted.
+	_compose --profile ollama-relay rm -sf ollama-relay-host ollama-relay >/dev/null 2>&1 \
+		|| warn "Could not remove the Ollama relay containers of an earlier run. To do it by hand: $(_compose_hint '--profile ollama-relay rm -sf ollama-relay-host ollama-relay')"
 	_compose up -d 2>&1 | sed 's/^/[compose] /'
 
 	# ─── Poll /health until ready ─────────────────────────────────────────────────
@@ -2008,6 +2155,11 @@ else
 		echo ""
 		echo "[install] --- memory-server logs (last 50 lines) ---"
 		_compose logs --tail 50 memory-server 2>&1 | sed 's/^/[logs] /' || true
+		if _um_uses ollama; then
+			warn "This install uses Ollama. The container looks for it at $OLLAMA_HOST (OLLAMA_HOST in $ENV_FILE); check that Ollama is running."
+			warn "If Ollama is still downloading a model for this first start, the server comes up by itself once that is done."
+			if [ "$_um_relay" = 1 ]; then warn "The connection to Ollama has a log of its own: $(_compose_hint 'logs ollama-relay-host ollama-relay')"; fi
+		fi
 		warn "Check logs with: $(_compose_hint 'logs memory-server')"
 		exit 1
 	fi

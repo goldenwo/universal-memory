@@ -405,6 +405,31 @@ check_prereqs() {
   fi
 }
 
+# _um_server_env KEY: the value an existing server/.env has for KEY, or nothing.
+# Enough of compose's syntax for the one-word values read here: `export`, spaces
+# around the key, quotes, an inline comment, and the last line wins. (The full
+# reader is _um_env_file_value in server/install.sh, which this file cannot
+# source: it decides these things before there is a checkout.)
+_um_server_env() {
+  local line re="=[[:space:]]*[\"']?([^\"'[:space:]]*)"
+  line=$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=" "$INSTALL_DIR/server/.env" 2>/dev/null || true)
+  line="${line##*$'\n'}"
+  if [[ "$line" =~ $re ]]; then printf '%s' "${BASH_REMATCH[1]}"; fi
+}
+
+# _um_have_key_of PROVIDER: is a key for it exported, or in server/.env, where
+# server/install.sh keeps it on a re-run? Not for openai, whose key it does not
+# take from there.
+_um_have_key_of() {
+  local k names=""
+  case "$1" in
+    anthropic) names="UM_ANTHROPIC_API_KEY ANTHROPIC_API_KEY" ;;
+    google)    names="UM_GOOGLE_API_KEY GOOGLE_API_KEY GEMINI_API_KEY" ;;
+  esac
+  for k in $names; do [[ -n "${!k:-}" || -n "$(_um_server_env "$k")" ]] && return 0; done
+  return 1
+}
+
 # A server install turns capture on (operator rulings 2026-10-14, recorded in
 # #384: the wizard
 # first, then --yes and flag installs too, so an AI agent driving the
@@ -491,6 +516,10 @@ if [[ $MODE == wizard ]]; then
   # wizard_menu_providers exports UM_*_PROVIDER + collects keys for the chosen
   # path; OPENAI_API_KEY (legacy var) is set by wizard_collect_keys when path
   # 1 or path 2 (with openai selected) collects it.
+  # shellcheck disable=SC2034  # read by wizard_menu_providers
+  WIZARD_SAVED_OLLAMA_HOST=$(_um_server_env OLLAMA_HOST)
+  # shellcheck disable=SC2034  # read by wizard_collect_keys
+  WIZARD_SAVED_KEYS=$(for _p in anthropic google; do if _um_have_key_of "$_p"; then printf '%s ' "$_p"; fi; done)
   wizard_menu_providers
   # Ensure wizard-set vars are exported so sub-installers inherit them.
   # wizard_prompt already calls eval "export $var=..." since fix-5; these are
@@ -519,11 +548,13 @@ fi
 # Provider sources mirror wizard_collect_keys precedence (UM_<P>_API_KEY first,
 # fallback to <P>_API_KEY; google also accepts GEMINI_API_KEY). See MIGRATION.md
 # for the v0.6 → v0.7 contract change rationale.
+# What server/.env already has counts where server/install.sh keeps it on a
+# --yes re-run: the providers, and the Anthropic and Google keys. The OpenAI key
+# it takes from the environment only, so that one has to be exported.
 if [[ $ASSUME_YES -eq 1 && $INSTALL_SERVER -eq 1 ]]; then
-  _providers=$(printf '%s\n' \
-    "${UM_EMBEDDING_PROVIDER:-openai}" \
-    "${UM_SUMMARIZER_PROVIDER:-openai}" \
-    "${UM_FACTS_PROVIDER:-openai}" | sort -u)
+  _providers=$(for _p in UM_EMBEDDING_PROVIDER UM_SUMMARIZER_PROVIDER UM_FACTS_PROVIDER; do
+    _v="${!_p:-$(_um_server_env "$_p")}"; printf '%s\n' "${_v:-openai}"
+  done | sort -u)
   _missing_keys=()
   while IFS= read -r _p; do
     case "$_p" in
@@ -532,11 +563,11 @@ if [[ $ASSUME_YES -eq 1 && $INSTALL_SERVER -eq 1 ]]; then
           || _missing_keys+=("openai: set UM_OPENAI_API_KEY (or OPENAI_API_KEY)")
         ;;
       anthropic)
-        [[ -n "${UM_ANTHROPIC_API_KEY:-${ANTHROPIC_API_KEY:-}}" ]] \
+        _um_have_key_of anthropic \
           || _missing_keys+=("anthropic: set UM_ANTHROPIC_API_KEY (or ANTHROPIC_API_KEY)")
         ;;
       google)
-        [[ -n "${UM_GOOGLE_API_KEY:-${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}}" ]] \
+        _um_have_key_of google \
           || _missing_keys+=("google: set UM_GOOGLE_API_KEY (or GOOGLE_API_KEY / GEMINI_API_KEY)")
         ;;
       ollama) : ;;  # local; no API key needed

@@ -1279,6 +1279,8 @@ Exit codes:
   }
 
   const env = process.env;
+  // server/.env has Ollama's address as the container sees it; this runs outside the container.
+  if (env.OLLAMA_HOST) env.OLLAMA_HOST = env.OLLAMA_HOST.replace('//host.docker.internal', '//localhost');
   if (!env.UM_VAULT_DIR) {
     process.stderr.write('error: UM_VAULT_DIR not set\n');
     return 1;
