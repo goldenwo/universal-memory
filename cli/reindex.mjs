@@ -612,7 +612,9 @@ async function listIndexableVaultDocs(vaultDir) {
  */
 async function factPoint(vault, id) {
   const { payload } = await vault.readFact(id);
-  return payload.data ? { id, payload } : { refused: 'no_text' };
+  if (!payload.data) return { refused: 'no_text' };
+  if (typeof payload.data !== 'string') throw new Error(`the text of fact "${id}" is not a string, so it cannot be embedded`);
+  return { id, payload };
 }
 
 /**
@@ -713,7 +715,7 @@ async function writePoints(newMemory, points, { _qdrantClient, _embedProviderOve
  * A request that the provider refuses (`PROVIDER_CONFIG`: one text too long, or
  * more than a limit allows) is sent again in two halves too, in order, until the
  * refused entry is alone. The entries before it are then written, as they would
- * be one at a time, and its error ends the run.
+ * be one at a time, and its error ends the run, with the entry named.
  *
  * Every error that ends the phase (the refused entry, exhausted retries,
  * `PROVIDER_UPSTREAM`, network blips, an unreadable file) propagates after a
@@ -800,8 +802,9 @@ export async function runPhase3Rebuild({
           await writePoints(newMemory, part.filter((e) => e.point).map((e) => e.point), { _qdrantClient, _embedProviderOverride });
         } catch (err) {
           const limited = err instanceof ProviderError && err.class === 'PROVIDER_RATELIMIT';
-          const refused = err instanceof ProviderError && err.class === 'PROVIDER_CONFIG' && part.length > 1;
+          const refused = err instanceof ProviderError && err.class === 'PROVIDER_CONFIG';
           if (!limited && !refused) throw err;
+          if (refused && part.length === 1) throw entryRefused(err, part[0].id);
           if (limited) {
             if (attempt >= maxRetries) throw rateLimitExhausted(err, part, maxRetries);
             const delay = retryBaseMs * 2 ** attempt;
@@ -853,6 +856,18 @@ export async function runPhase3Rebuild({
   await checkpoint.write(state);
 
   return { processed: processedThisRun, skipped };
+}
+
+/** The provider's refusal of one entry, with the entry named: every --resume stops at the same one. */
+function entryRefused(err, id) {
+  return new ProviderError({
+    class: err.class,
+    provider: err.provider,
+    status: err.status,
+    message: `the embedding provider did not take entry "${id}": ${err.message}`,
+    retryable: err.retryable,
+    cause: err,
+  });
 }
 
 /** The rate-limit error that ends the phase, with what to do next. */

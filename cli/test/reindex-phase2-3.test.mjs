@@ -624,6 +624,25 @@ test('Phase 3 narrows a refused batch down to the entry the provider refuses: th
   assert.deepEqual(provider.requests.at(-1), [factPayload('f6').data], 'the last request held that entry alone');
 });
 
+// Every --resume stops at the same entry, so the operator has to learn which one it is.
+test('Phase 3 names the entry that the provider refuses, and keeps what the provider said', async () => {
+  const named = (id) => (err) => err.class === 'PROVIDER_CONFIG' && err.status === 400 && err.message.includes(`"${id}"`)
+    && /this text is too long/.test(err.message) && err.cause?.message === 'this text is too long';
+  const batch = batchProvider({ texts: 4, before: (texts) => { if (texts.includes(factPayload('f3').data)) throw refused(); } });
+  await assert.rejects(() => rebuild(freshState(['f1', 'f2', 'f3', 'f4']), { provider: batch }), named('f3'));
+  const oneAtATime = batchProvider({ texts: 1, before: (_texts, n) => { if (n === 2) throw refused(); } });
+  await assert.rejects(() => rebuild(freshState([], ['a.md', 'notes/b.md']), { provider: oneAtATime }), named('notes/b.md'));
+});
+
+test('Phase 3 names a fact whose text is not a string, and sends nothing of it to the provider', async () => {
+  const vault = { readFact: async (id) => ({ id, payload: { data: id === 'f2' ? { not: 'a text' } : `what ${id} says` } }) };
+  const provider = batchProvider({ texts: 1 });
+  const saved = [];
+  await assert.rejects(() => rebuild(freshState(['f1', 'f2', 'f3']), { provider, vault, saved }), (err) => err.message.includes('"f2"') && /not a string/.test(err.message));
+  assert.ok(provider.requests.flat().every((text) => typeof text === 'string'));
+  assert.ok(!saved.at(-1).processed_ids.includes('f2'));
+});
+
 test('Phase 3 does not record a batch that Qdrant did not take; --resume writes it', async () => {
   const qdrant = store({ before: (_points, n) => { if (n === 2) throw new Error('qdrant stopped'); } });
   const saved = [];
