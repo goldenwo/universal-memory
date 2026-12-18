@@ -13,10 +13,11 @@ import { fileURLToPath } from 'node:url';
 
 const REPO = fileURLToPath(new URL('../../../', import.meta.url));
 
-// from 'x' | import 'x' | import('x') | require('x'), where x is neither node:… nor a path.
-// Read line by line, with ' or " only (comments here quote paths in backticks after "from"), so a
-// name in backticks, or on the line after `from`, is not seen.
-const PACKAGE_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](?!node:|\.{0,2}\/)[^'"]*['"]/;
+// import … from 'x' | export … from 'x' | import 'x', each from the start of a line, since a message
+// or a comment can hold the words from "x"; `} from 'x'` or `from 'x'` ending an import spread over
+// lines; import('x') and require('x') anywhere. x is neither node:… nor a path. Read line by line,
+// with ' or " only, so a name in backticks is not seen.
+const PACKAGE_IMPORT = /(?:^\s*(?:import|export)\b[^'"]*\bfrom\s*|^\s*(?:\}\s*)?from\s*|^\s*import\s*|\b(?:import|require)\s*\(\s*)['"](?!node:|\.{0,2}\/)[^'"]*['"]/;
 
 function modules(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -33,7 +34,7 @@ test('no module in cli/ imports a package by name', () => {
   assert.deepEqual(byName, [], 'a package is found from server/ only: import it in a server/lib module and import that here');
 });
 
-test('the scan catches each way to import a package, and no other import (positive control)', () => {
+test('the scan catches each way to import a package, and nothing else (positive control)', () => {
   for (const line of [
     "import OpenAI from 'openai';",
     "import 'openai';",
@@ -41,6 +42,9 @@ test('the scan catches each way to import a package, and no other import (positi
     "const { QdrantClient } = await import('@qdrant/js-client-rest');",
     'const yaml = require("yaml");',
     "import fs from 'fs';",
+    "export * from 'openai';",
+    "} from 'openai';",
+    "  from 'openai';",
   ]) assert.match(line, PACKAGE_IMPORT);
   for (const line of [
     "import { promises as fs } from 'node:fs';",
@@ -49,5 +53,8 @@ test('the scan catches each way to import a package, and no other import (positi
     "import { tempDir } from '/abs/helpers/tmpdir.mjs';",
     "import.meta.resolve('openai')",
     ' * the unlink pattern from `server/lib/vault-write.mjs` keeps it atomic',
+    // Sentences, not imports: a message, and a comment.
+    'const entries = one ? `entry "${id}"` : `${n} entries from "${id}" on`;',
+    "// taken from 'memories' when the name is not set",
   ]) assert.doesNotMatch(line, PACKAGE_IMPORT);
 });
