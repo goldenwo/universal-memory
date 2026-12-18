@@ -412,11 +412,11 @@ export async function embedMany(texts, opts = {}) {
     };
   }
   const { data, usage } = await requestEmbeddings(texts, { ...opts, model });
-  // Placed by the index of each: OpenAI documents that, and no order for the list itself. As
-  // long as the reply, so that the caller's check for one vector per text also refuses a reply
-  // with an index twice.
+  // Placed by the index of each: OpenAI documents that, and no order for the list itself. The
+  // list is as long as the reply and takes a vector only at a whole number, so the caller's
+  // check for one vector per text refuses every reply but one that has each index from 0 once.
   const vectors = new Array(data.length);
-  for (const { index, embedding } of data) vectors[index] = embedding;
+  for (const { index, embedding } of data) if (Number.isInteger(index)) vectors[index] = embedding;
   return { vectors, usage };
 }
 

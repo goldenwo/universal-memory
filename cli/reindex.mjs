@@ -662,7 +662,8 @@ async function docPoint(newMemory, vault, id, add) {
 /**
  * A UUID, which is what Qdrant takes for an id besides a number. A killed run and its --resume
  * must get the same one, also when the code was updated in between: a change here goes with a
- * new SCHEMA_VERSION of the checkpoint, so that a run from before it is not resumed.
+ * new schema version of the checkpoint, so that a run from before it is not resumed. That
+ * version is SCHEMA_VERSION in this file and in cli/lib/checkpoint.mjs, to be changed together.
  */
 function docPointId(collection, relPath) {
   const hex = createHash('sha256').update(JSON.stringify([collection, relPath])).digest('hex');

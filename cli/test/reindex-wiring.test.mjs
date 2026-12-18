@@ -1016,11 +1016,13 @@ test('a doc that the provider refuses is named with what the provider said, the 
   await assertMigrated(inst, { provider: 'openai', model: OPENAI_MODEL });
 });
 
-test('Ctrl-C while the only batch is embedded stops the run before the swap, and --resume finishes it', { skip: process.platform === 'win32' && 'no SIGINT for a child process there' }, async () => {
+test('Ctrl-C while the only batch is embedded stops the run before the swap, and --resume finishes it', { skip: process.platform === 'win32' && 'no SIGINT for a child process there' }, async (t) => {
   const inst = await install();
-  const signalled = new Promise((r) => { openai.before = (pid) => { openai.before = null; process.kill(pid, 'SIGINT'); r(); }; });
+  let signalled = false;
+  openai.before = (pid) => { openai.before = null; signalled = true; process.kill(pid, 'SIGINT'); };
+  t.after(() => { openai.before = null; });
   const { code, out } = await reindex(inst, onOpenAI());
-  await signalled;
+  assert.ok(signalled, `the run got as far as the provider\n${out}`);
   assert.equal(code, 0, out);
   assert.match(out, /cancelled by SIGINT after 4 entries/);
   assert.equal(await aliasTarget(inst.name), undefined);
