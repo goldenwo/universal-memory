@@ -5,7 +5,7 @@
 // job) the same tests go to the real one at QDRANT_HOST:QDRANT_PORT instead, which is what keeps
 // the stand-in honest. Its name rules (409 for a taken name, 400 for a name held by an alias,
 // an alias dying with its collection) were measured on 1.13.0 and 1.19.0.
-// Ollama: always a stand-in. Texts that share words get similar vectors, so search works.
+// Ollama and OpenAI: always a stand-in. Texts that share words get similar vectors, so search works.
 
 import http from 'node:http';
 import { createHash } from 'node:crypto';
@@ -54,6 +54,36 @@ export async function startOllama(models) {
     return { status: 500, body: { error: `unexpected ${method} ${url}` } };
   });
   return { ...server, url: `http://${server.host}:${server.port}` };
+}
+
+/**
+ * OpenAI's embeddings endpoint, with the limits it documents: 2,048 texts, 300,000 tokens (a byte
+ * counted as one, never fewer), no empty text. The vectors come back in reverse, with their index:
+ * it documents no order. `requests` collects the texts of each request; `before`, when a test sets
+ * it, is called before one is answered, with the pid the test put in `client`. `refuse`, when a
+ * test sets it, is asked with the texts of a request and answers 400 for it when it says so.
+ *
+ * @param {Record<string, number>} models  model name → vector size
+ */
+export async function startOpenAI(models) {
+  const requests = [];
+  const openai = { requests, client: null, before: null, refuse: null };
+  const server = await listen(async (method, url, text) => {
+    openai.before?.(openai.client);
+    if (url !== '/v1/embeddings') return { status: 500, body: { error: { message: `unexpected ${method} ${url}` } } };
+    const { model, input, encoding_format: format } = JSON.parse(text);
+    const texts = [].concat(input);
+    requests.push(texts);
+    const bytes = texts.reduce((n, t) => n + Buffer.byteLength(t), 0);
+    if (texts.length > 2048 || bytes > 300_000 || texts.includes('')) return { status: 400, body: { error: { message: 'over a limit' } } };
+    if (openai.refuse?.(texts)) return { status: 400, body: { error: { message: 'this input is too long' } } };
+    const data = texts.map((t, index) => {
+      const v = vectorFor(t, models[model]);
+      return { object: 'embedding', index, embedding: format === 'base64' ? Buffer.from(new Float32Array(v).buffer).toString('base64') : v };
+    });
+    return { status: 200, body: { object: 'list', model, data: data.reverse(), usage: { prompt_tokens: 1, total_tokens: 1 } } };
+  });
+  return Object.assign(openai, server, { url: `http://${server.host}:${server.port}/v1` });
 }
 
 const ok = (result) => ({ status: 200, body: { result, status: 'ok', time: 0 } });

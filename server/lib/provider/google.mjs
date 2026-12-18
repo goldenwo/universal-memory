@@ -218,14 +218,18 @@ export async function contradictionJudgeInvoke(prompt, opts = {}) {
   };
 }
 
-export async function embed(text, opts = {}) {
-  const { client: providedClient, env = process.env, model = defaults.embeddingModel } = opts;
-  if (env.UM_TEST_MOCK_SDK === '1') {
-    return {
-      vector: new Array(embeddingDimOf(model)).fill(0),
-      usage: { tokensIn: 5, tokensOut: 0 },
-    };
-  }
+/**
+ * The most UM puts in one embeddings request. Google states no limit for batchEmbedContents
+ * (https://aistudio.google.com/api-reference/embeddings/batch-embed-contents, read 2026-12-17).
+ * For the method before it, batchEmbedText, it states 100 texts (text_service.proto in
+ * googleapis), so no more than that. `bytes` follows from no limit of Google's: it is the value
+ * the OpenAI module uses, with which the batches were measured. It need not follow that one if
+ * OpenAI's limit changes; a per-minute limit of a Google account is met by the retries.
+ */
+export const embedBatch = { texts: 100, bytes: 40_000 };
+
+/** One embedContent call; `contents` is a text or a list of contents. Returns the vectors. */
+async function requestEmbeddings(contents, { client: providedClient, env = process.env, model }) {
   let client = providedClient;
   if (!client) {
     const apiKey = resolveApiKey(env);
@@ -243,7 +247,7 @@ export async function embed(text, opts = {}) {
   }
   let raw;
   try {
-    raw = await client.models.embedContent({ model, contents: text });
+    raw = await client.models.embedContent({ model, contents });
   } catch (cause) {
     const norm = normalizeError(cause);
     throw new ProviderError({
@@ -256,8 +260,19 @@ export async function embed(text, opts = {}) {
     });
   }
   // Google SDK returns `embeddings: [{ values: number[] }]`; confirm shape against
-  // installed @google/genai version. If null/empty, throw PROVIDER_UPSTREAM.
-  const vec = raw?.embeddings?.[0]?.values;
+  // installed @google/genai version.
+  return (raw?.embeddings ?? []).map((e) => e?.values);
+}
+
+export async function embed(text, opts = {}) {
+  const { env = process.env, model = defaults.embeddingModel } = opts;
+  if (env.UM_TEST_MOCK_SDK === '1') {
+    return {
+      vector: new Array(embeddingDimOf(model)).fill(0),
+      usage: { tokensIn: 5, tokensOut: 0 },
+    };
+  }
+  const [vec] = await requestEmbeddings(text, { ...opts, model });
   if (!Array.isArray(vec)) {
     throw new ProviderError({
       class: 'PROVIDER_UPSTREAM',
@@ -271,6 +286,23 @@ export async function embed(text, opts = {}) {
     vector: vec,
     usage: { tokensIn: 0, tokensOut: 0 },  // google embed API does not always return tokenCount
   };
+}
+
+/**
+ * The vectors of several texts, in the order of the texts, from one request (see embedBatch).
+ * Each text is a content of its own: gemini-embedding-2 makes one vector for all the inputs
+ * that are not (https://aistudio.google.com/docs/embeddings, "Embedding aggregation").
+ */
+export async function embedMany(texts, opts = {}) {
+  const { env = process.env, model = defaults.embeddingModel } = opts;
+  if (env.UM_TEST_MOCK_SDK === '1') {
+    return {
+      vectors: texts.map(() => new Array(embeddingDimOf(model)).fill(0)),
+      usage: { tokensIn: 5 * texts.length, tokensOut: 0 },
+    };
+  }
+  const contents = texts.map((text) => ({ role: 'user', parts: [{ text }] }));
+  return { vectors: await requestEmbeddings(contents, { ...opts, model }), usage: { tokensIn: 0, tokensOut: 0 } };
 }
 
 // Facts prompt: shared v1.5.2 policy from facts-prompt.mjs since the #181 sync

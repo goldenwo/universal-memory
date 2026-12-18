@@ -43,7 +43,10 @@
  *   - D1 additions: surfaces[], projects[], dedupCount, dedupVersion, dedupLastSeenAt
  *
  * The Qdrant client is injected via `_qdrantClient` (test seam) or
- * constructed at call time from the memory's host/port config.
+ * constructed at call time from the memory's host/port config. cli/reindex.mjs
+ * (docPoint) uses that seam and `_embedProviderOverride` in production too, to take
+ * the payload of a vault doc without the write: it stops unless a
+ * `_systemMigration` call writes exactly one point.
  *
  * Errors propagate raw to the caller (no internal withRetry wrap). Production
  * callers (server/mem0-mcp-http.mjs) wrap umAdd() in withRetry({op:'add'})
