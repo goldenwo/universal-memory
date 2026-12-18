@@ -21,3 +21,13 @@ services:
     build:
       context: .
     image: universal-memory-server:local
+  # The relay (profile ollama-relay) runs the same image. `build:` here too, or
+  # compose would look for the local tag in a registry.
+  ollama-relay-host:
+    build:
+      context: .
+    image: universal-memory-server:local
+  ollama-relay:
+    build:
+      context: .
+    image: universal-memory-server:local
