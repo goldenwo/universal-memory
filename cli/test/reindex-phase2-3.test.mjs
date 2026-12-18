@@ -466,6 +466,7 @@ test('Phase 3 embeds several entries in one request and writes them in one upser
   assert.deepEqual(qdrant.writes.map((w) => w.length), [3, 2]);
   const stored = [...qdrant.points.values()];
   for (const p of stored) assert.deepEqual(p.vector, vectorFor(p.payload.data, 32), p.payload.data);
+  assert.equal(new Set(stored.map((p) => JSON.stringify(p.vector))).size, 5, 'no two of these texts have the same vector, so a swapped pair is seen');
   for (const id of ['f1', 'f2', 'f3']) assert.deepEqual(qdrant.points.get(id).payload, factPayload(id), 'a fact keeps its id and payload');
   assert.deepEqual(stored.map((p) => p.payload.id).filter(Boolean), ['a', 'b']);
   assert.deepEqual(state.processed_ids, ['a.md', 'b.md', 'f1', 'f2', 'f3']);

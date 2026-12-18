@@ -996,6 +996,26 @@ test('a run that fails between two batches continues with --resume, and nothing 
   await assertMigrated(inst, { provider: 'openai', model: OPENAI_MODEL, facts: MANY });
 });
 
+// With the real SDK: the status of its error decides that the request is narrowed down.
+test('a doc that the provider refuses is named with what the provider said, the entry before it is kept, and --resume finishes once the doc is changed', async (t) => {
+  const inst = await install();
+  openai.refuse = (texts) => texts.some((text) => text.includes('moon pulls'));
+  t.after(() => { openai.refuse = null; });
+  const { code, out } = await reindex(inst, onOpenAI());
+  assert.equal(code, 1, out);
+  assert.match(out, /refused a request that held only entry "authored\/ocean-tides\.md" \(status 400\): .*this input is too long/);
+  const state = JSON.parse(await readFile(inst.checkpoint, 'utf8'));
+  assert.deepEqual(state.processed_ids, ['authored/bread-oven.md'], 'what came before it is written and recorded');
+  assert.deepEqual(entriesIn(await points(state.target_collection)).map((p) => p.payload.id), ['bread-oven']);
+  assertSamePoints(await points(inst.name), inst.before, 'the live collection is untouched');
+
+  const file = path.join(inst.vaultDir, 'authored', 'ocean-tides.md');
+  await writeFile(file, (await readFile(file, 'utf8')).replace('The moon pulls the sea.', 'The sea follows the moon.'));
+  const resumed = await reindex(inst, { ...onOpenAI(), flags: ['--resume'] });
+  assert.equal(resumed.code, 0, resumed.out);
+  await assertMigrated(inst, { provider: 'openai', model: OPENAI_MODEL });
+});
+
 test('Ctrl-C while the only batch is embedded stops the run before the swap, and --resume finishes it', { skip: process.platform === 'win32' && 'no SIGINT for a child process there' }, async () => {
   const inst = await install();
   const signalled = new Promise((r) => { openai.before = (pid) => { openai.before = null; process.kill(pid, 'SIGINT'); r(); }; });
