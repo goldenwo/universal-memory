@@ -663,12 +663,14 @@ function docPointId(collection, relPath) {
 
 /**
  * The entries `ids`, read and cut into batches that the embedding provider takes in one request:
- * lists of `{ id, point }`, or `{ id, refused }` for an entry that is not to be written.
+ * lists of `{ id, point }`, or `{ id, refused }` for an entry that is not to be written. Once
+ * `abortSignal` is aborted it reads no further entry and ends.
  */
-async function* batchesOf(ids, { newMemory, vault, limit }) {
+async function* batchesOf(ids, { newMemory, vault, limit, abortSignal }) {
   let batch = [];
   let bytes = 0;
   for (const id of ids) {
+    if (abortSignal?.aborted) return;
     const { refused, ...point } = String(id).endsWith('.md') ? await docPoint(newMemory, vault, id) : await factPoint(vault, id);
     const size = refused ? 0 : Buffer.byteLength(point.payload.data);
     if (batch.length > 0 && (batch.length >= limit.texts || bytes + size > limit.bytes)) {
@@ -788,7 +790,7 @@ export async function runPhase3Rebuild({
     return { processed: processedThisRun, cancelled: true };
   };
   try {
-    for await (const batch of batchesOf(todo, { newMemory, vault, limit })) {
+    for await (const batch of batchesOf(todo, { newMemory, vault, limit, abortSignal })) {
       // What is left of this batch: one part, or more after the provider did not take it whole.
       const parts = [batch];
       while (parts.length > 0) {

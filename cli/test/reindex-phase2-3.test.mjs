@@ -579,6 +579,22 @@ test('Phase 3 finishes the batch in hand on Ctrl-C, then stops', async () => {
   assert.deepEqual(saved.at(-1).processed_ids, ['f1', 'f2', 'f3']);
 });
 
+// One entry at a time, nothing was read after Ctrl-C. An entry that cannot be read any more
+// must not turn the stop into an error.
+test('Phase 3 reads no further entry after Ctrl-C', async () => {
+  const controller = new AbortController();
+  const read = [];
+  const vault = { readFact: async (id) => {
+    read.push(id);
+    if (id === 'f4') throw new Error('f4 cannot be read');
+    return { id, payload: factPayload(id) };
+  } };
+  const provider = batchProvider({ texts: 2, before: () => controller.abort() });
+  const result = await rebuild(freshState(['f1', 'f2', 'f3', 'f4', 'f5']), { provider, vault, abortSignal: controller.signal });
+  assert.deepEqual(result, { processed: 2, cancelled: true });
+  assert.deepEqual(read, ['f1', 'f2', 'f3'], 'f3 was read to see that the first batch was full');
+});
+
 // The phases after this one delete the original collection. The operator was told that the run stops.
 test('Phase 3 stops on Ctrl-C during the last batch too; --resume has nothing left to embed', async () => {
   const controller = new AbortController();
