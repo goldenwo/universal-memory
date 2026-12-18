@@ -118,7 +118,7 @@ import readline from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { ProviderError } from '../server/lib/provider/errors.mjs';
+import { ProviderError, REFUSED_FOR_ITS_CONTENT } from '../server/lib/provider/errors.mjs';
 import { umAdd } from '../server/lib/add.mjs';
 import { embed, embedBatchOf, embedMany, expectedEmbeddingDim, getEmbedderConfig } from '../server/lib/embed.mjs';
 import { readStamp, writeStamp } from '../server/lib/embedding-stamp.mjs';
@@ -624,7 +624,7 @@ async function factPoint(vault, id) {
  * the collection and the path, so that a doc which a killed run wrote and did not record is
  * written over, not twice.
  */
-async function docPoint(newMemory, vault, id) {
+async function docPoint(newMemory, vault, id, add) {
   const parsed = await vault.read(id).catch((err) => {
     if (err.code !== 'ENOENT') throw err;
     throw new Error(`${id} is gone from the vault since this reindex listed it; run again without --resume to start over`, { cause: err });
@@ -634,8 +634,8 @@ async function docPoint(newMemory, vault, id) {
   // before #362 — is reported to the caller and never written.
   const rec = indexRecord(parsed);
   if (!rec.ok) return { refused: rec.reason };
-  let payload;
-  await umAdd({
+  const written = [];
+  await add({
     memory: newMemory,
     text: rec.text,
     // forward-compat: no current writer emits userId in vault frontmatter
@@ -652,12 +652,18 @@ async function docPoint(newMemory, vault, id) {
     _systemMigration: true,
     metrics: NOOP_METRICS,
     _embedProviderOverride: { embed: async () => ({ vector: null }) },
-    _qdrantClient: { upsert: async (_collection, { points: [point] }) => { payload = point.payload; } },
+    _qdrantClient: { upsert: async (_collection, { points }) => { written.push(...points); } },
   });
-  return { id: docPointId(newMemory.config.vectorStore.config.collectionName, id), payload };
+  // A doc is one point here, and counts as one before the swap: more would be left out unseen.
+  if (written.length !== 1) throw new Error(`umAdd wrote ${written.length} points for ${id}, where a reindex takes exactly one for a doc`);
+  return { id: docPointId(newMemory.config.vectorStore.config.collectionName, id), payload: written[0].payload };
 }
 
-/** A UUID, which is what Qdrant takes for an id besides a number. */
+/**
+ * A UUID, which is what Qdrant takes for an id besides a number. A killed run and its --resume
+ * must get the same one, also when the code was updated in between: a change here goes with a
+ * new SCHEMA_VERSION of the checkpoint, so that a run from before it is not resumed.
+ */
 function docPointId(collection, relPath) {
   const hex = createHash('sha256').update(JSON.stringify([collection, relPath])).digest('hex');
   return [hex.slice(0, 8), hex.slice(8, 12), `8${hex.slice(13, 16)}`, `8${hex.slice(17, 20)}`, hex.slice(20, 32)].join('-');
@@ -668,12 +674,12 @@ function docPointId(collection, relPath) {
  * lists of `{ id, point }`, or `{ id, refused }` for an entry that is not to be written. Once
  * `abortSignal` is aborted it reads no further entry and ends.
  */
-async function* batchesOf(ids, { newMemory, vault, limit, abortSignal }) {
+async function* batchesOf(ids, { newMemory, vault, limit, abortSignal, _umAdd }) {
   let batch = [];
   let bytes = 0;
   for (const id of ids) {
     if (abortSignal?.aborted) return;
-    const { refused, ...point } = String(id).endsWith('.md') ? await docPoint(newMemory, vault, id) : await factPoint(vault, id);
+    const { refused, ...point } = String(id).endsWith('.md') ? await docPoint(newMemory, vault, id, _umAdd) : await factPoint(vault, id);
     const size = refused ? 0 : Buffer.byteLength(point.payload.data);
     if (batch.length > 0 && (batch.length >= limit.texts || bytes + size > limit.bytes)) {
       yield batch;
@@ -765,6 +771,7 @@ export async function runPhase3Rebuild({
   _qdrantClient,
   _embedProviderOverride,
   _sleep = sleep,
+  _umAdd = umAdd,
 }) {
   const snapshot = state.snapshot || { vault_paths: [], fact_ids: [] };
   let skipped = 0;
@@ -797,7 +804,7 @@ export async function runPhase3Rebuild({
     return { processed: processedThisRun, cancelled: true };
   };
   try {
-    for await (const batch of batchesOf(todo, { newMemory, vault, limit, abortSignal })) {
+    for await (const batch of batchesOf(todo, { newMemory, vault, limit, abortSignal, _umAdd })) {
       // What is left of this batch: one part, or more after the provider did not take it whole.
       const parts = [batch];
       while (parts.length > 0) {
@@ -864,13 +871,6 @@ export async function runPhase3Rebuild({
   // --resume goes on to the swap.
   return { processed: processedThisRun, skipped, ...(abortSignal?.aborted && { cancelled: true }) };
 }
-
-/**
- * The statuses with which a provider refuses a request for what it holds: a text too long, or
- * too much in one request. Any other refusal, such as a key or a model that it does not accept,
- * is the same for every entry, so it is not narrowed down to one and names none.
- */
-const REFUSED_FOR_ITS_CONTENT = new Set([400, 413, 422]);
 
 /** The provider's refusal of one entry, with the entry named: every --resume stops at the same one. */
 function entryRefused(err, id) {

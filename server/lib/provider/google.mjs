@@ -222,7 +222,9 @@ export async function contradictionJudgeInvoke(prompt, opts = {}) {
  * The most UM puts in one embeddings request. Google states no limit for batchEmbedContents
  * (https://aistudio.google.com/api-reference/embeddings/batch-embed-contents, read 2026-12-17).
  * For the method before it, batchEmbedText, it states 100 texts (text_service.proto in
- * googleapis), so no more than that. `bytes` is UM's own, the same as for OpenAI.
+ * googleapis), so no more than that. `bytes` follows from no limit of Google's: it is the value
+ * the OpenAI module uses, with which the batches were measured. It need not follow that one if
+ * OpenAI's limit changes; a per-minute limit of a Google account is met by the retries.
  */
 export const embedBatch = { texts: 100, bytes: 40_000 };
 

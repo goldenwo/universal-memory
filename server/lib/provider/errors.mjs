@@ -16,6 +16,18 @@
 
 const VALID_CLASSES = new Set(['PROVIDER_CONFIG', 'PROVIDER_UPSTREAM', 'PROVIDER_RATELIMIT']);
 
+/**
+ * The statuses of a PROVIDER_CONFIG error with which a provider refuses a request for what it
+ * holds: a text too long, or too much in one request. Any other, such as a key or a model that
+ * it does not accept, is the same for every request. cli/reindex.mjs sends a request refused
+ * with one of these again in parts, down to the one entry that is refused, and names that entry;
+ * a provider module has to give its errors the status the provider answered with.
+ *
+ * Known to be inexact: Google answers 400 for a key it does not accept as well, so that is
+ * narrowed down too. The message then holds what Google said about the key.
+ */
+export const REFUSED_FOR_ITS_CONTENT = new Set([400, 413, 422]);
+
 export class ProviderError extends Error {
   constructor({ class: errClass, provider, status, message, retryable, cause }) {
     super(message, cause === undefined ? undefined : { cause });

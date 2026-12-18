@@ -713,6 +713,29 @@ test('Phase 3 does not write a doc twice when a killed run had written it and no
   assert.ok([...elsewhere.points.keys()].every((id) => /^[0-9a-f-]{36}$/.test(id) && !first.includes(id)), 'another collection gives other ids');
 });
 
+// A killed run and its --resume must agree on this id, also when the code was updated in between.
+test('the point id of a vault doc is fixed by its collection and its path', async () => {
+  const qdrant = store();
+  await rebuild(freshState([], ['sub/a.md']), { provider: batchProvider(), qdrant });
+  assert.deepEqual([...qdrant.points.keys()], ['0c853170-3ea4-80ca-8b8b-5e0912f31d49'], 'from the sha256 of ["test","sub/a.md"]');
+});
+
+// A doc is one point here, and counts as one before the swap. More from umAdd would be left out unseen.
+test('Phase 3 stops, and names the doc, when umAdd does not write exactly one point for it', async () => {
+  const writing = (calls) => async ({ text, _qdrantClient }) => {
+    for (const n of calls) await _qdrantClient.upsert('test', { points: Array.from({ length: n }, () => ({ id: 'x', vector: null, payload: { data: text } })) });
+  };
+  for (const [calls, total] of [[[], 0], [[2], 2], [[1, 1], 2]]) {
+    const qdrant = store();
+    await assert.rejects(
+      () => rebuild(freshState([], ['a.md']), { provider: batchProvider(), qdrant, _umAdd: writing(calls) }),
+      (err) => err.message.includes('a.md') && err.message.includes(`${total} points`),
+      JSON.stringify(calls),
+    );
+    assert.equal(qdrant.points.size, 0, 'nothing of it is written');
+  }
+});
+
 test('Phase 3 records progress about every `progressEvery` entries, whatever the batch size', async () => {
   const ids = Array.from({ length: 10 }, (_, i) => `f${i}`);
   const saved = [];
