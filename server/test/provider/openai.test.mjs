@@ -211,6 +211,12 @@ test('a reply with an index twice, a text left out or an entry too many is refus
   }
   const { vectors } = await embedMany(['a', 'b'], { provider: 'openai', client: replying([1, 0]), model: 'text-embedding-3-small' });
   assert.deepEqual(vectors, [[2], [1]]);
+  // An index that is no place in a list at all: this one makes the list inherit a second vector.
+  const inherited = { embeddings: { create: async () => ({ data: [{ index: 0, embedding: [1] }, { index: '__proto__', embedding: [[9], [7]] }], usage: {} }) } };
+  await assert.rejects(
+    () => embedMany(['a', 'b'], { provider: 'openai', client: inherited, model: 'text-embedding-3-small' }),
+    (err) => err.class === 'PROVIDER_UPSTREAM' && /2 texts/.test(err.message),
+  );
 });
 
 test('embedMany wraps SDK errors as embed does, and needs a key', async () => {

@@ -94,8 +94,9 @@ export async function embedMany(texts, ctx = {}) {
   }
   const { raw, ...rest } = await callProvider(ctx, (provider, opts) => provider.embedMany(texts, opts));
   const { vectors } = raw;
-  // A vector stored with another text's payload would never be noticed.
-  if (vectors?.length !== texts.length || !texts.every((_, i) => Array.isArray(vectors[i]) && vectors[i].length > 0)) {
+  // A vector stored with another text's payload would never be noticed. Its own: not one that
+  // the list inherits (a reply can name `__proto__` as the place of a vector).
+  if (vectors?.length !== texts.length || !texts.every((_, i) => Object.hasOwn(vectors, i) && Array.isArray(vectors[i]) && vectors[i].length > 0)) {
     throw new ProviderError({
       class: 'PROVIDER_UPSTREAM',
       provider: rest.provider,
