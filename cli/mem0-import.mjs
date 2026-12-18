@@ -24,11 +24,14 @@ import {
   renderReviewMd,
   countKeepers,
   buildImportMetadata,
+  isUndecided,
+  HOW_TO_DECIDE,
 } from './lib/mem0-import-manifest.mjs';
 import { umAdd } from '../server/lib/add.mjs';
-import { defaults as openaiDefaults, requestParams } from '../server/lib/provider/openai.mjs';
+import { createOpenAiClient, defaults as openaiDefaults, requestParams } from '../server/lib/provider/openai.mjs';
 import { embed } from '../server/lib/embed.mjs';
 import { classifyLane } from '../server/lib/lane-classifier.mjs';
+import { getRealClient } from '../server/lib/qdrant-client-resolver.mjs';
 
 export function md5(s) {
   return createHash('md5').update(s).digest('hex');
@@ -105,12 +108,29 @@ export async function runDump({ source, workdir }) {
   return { records, count: records.length };
 }
 
+// A manifest that is there but not valid (a slip in a hand edit) throws, before any paid call: taking
+// it for none would judge every fact again and overwrite the operator's decisions. An empty file, as
+// a write cut short leaves, holds no decisions and counts as none.
 async function readExistingManifest(p) {
+  let text;
   try {
-    return parseManifest(await fs.readFile(p, 'utf8')).rows;
-  } catch {
-    return [];
+    text = await fs.readFile(p, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return [];
+    throw e;
   }
+  if (text.trim() === '') return [];
+  return validateManifest(parseManifest(text).rows);
+}
+
+// An SDK error often says only "Connection error."; what went wrong is in its cause. A message can
+// be a whole error page, or name a URL with a password in it: each is cut short, without the password.
+function withCauses(err) {
+  const chain = new Set();
+  for (let e = err; e && !chain.has(e); e = e.cause) chain.add(e);
+  return [...chain]
+    .map((e) => String(e.message || e.code || e).replace(/\/\/[^/?#\s]*@/g, '//').slice(0, 300))
+    .join(': ');
 }
 
 // Build the prod LLM invoke (the facts model by default). Injected as a seam in tests;
@@ -118,11 +138,10 @@ async function readExistingManifest(p) {
 // a model without temperature 0 (the luna models) is not sent one (2026-10-23 migration).
 export function makeJudgeInvoke(env, { client: providedClient } = {}) {
   return async (system, user) => {
-    let client = providedClient;
-    if (!client) {
-      const { default: OpenAI } = await import('openai');
-      client = new OpenAI({ apiKey: env.OPENAI_API_KEY });
-    }
+    // Without a key the SDK would take the process's own, which is not the env this was given.
+    // Checked at the call, so a run with nothing left to ask needs no key.
+    if (!providedClient && !env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not set');
+    const client = providedClient ?? await createOpenAiClient(env.OPENAI_API_KEY);
     const model = env.UM_IMPORT_JUDGE_MODEL || env.UM_FACTS_MODEL || openaiDefaults.factsModel;
     const resp = await client.chat.completions.create({
       ...requestParams(model, { temperature: 0 }),
@@ -141,18 +160,16 @@ export function makeJudgeInvoke(env, { client: providedClient } = {}) {
 
 // Stage 2: judge keep/drop, merge over any existing (operator-edited) manifest, write
 // the versioned manifest + review.md, then STOP. A cost-gate guards the LLM spend.
-// Resume: a record already decided (decided_by==='user' OR a non-`unjudged` judge call)
-// is carried forward verbatim, never re-judged (no re-spend). `unjudged` rows ARE
-// re-judged. The judge returns no `text`, so it is joined back to each record's text.
+// Resume: a record already decided (by a verdict or by the operator, see isUndecided) is
+// carried forward verbatim, never re-judged (no re-spend). Undecided rows ARE re-judged.
+// The judge returns no `text`, so it is joined back to each record's text.
 export async function runJudge({ records, workdir, invoke, yes = false }) {
   assertWorkdirSafe(workdir);
   await fs.mkdir(workdir, { recursive: true });
   const manifestPath = path.join(workdir, 'manifest.jsonl');
   const existing = await readExistingManifest(manifestPath);
   const existingById = new Map(existing.map((r) => [r.mem0_id, r]));
-  const decidedIds = new Set(
-    existing.filter((r) => r.decided_by === 'user' || r.category !== 'unjudged').map((r) => r.mem0_id),
-  );
+  const decidedIds = new Set(existing.filter((r) => !isUndecided(r)).map((r) => r.mem0_id));
 
   if (!yes) {
     const todo = records.filter((r) => !decidedIds.has(r.mem0_id)).length;
@@ -161,7 +178,8 @@ export async function runJudge({ records, workdir, invoke, yes = false }) {
   }
 
   const textById = new Map(records.map((r) => [r.mem0_id, r.text]));
-  const judged = await judgeFacts(records, { invoke, alreadyJudged: decidedIds });
+  const onError = (err, ids) => console.error(`[judge] FAILED: no verdict for ${ids.length} fact(s): ${withCauses(err)}`);
+  const judged = await judgeFacts(records, { invoke, alreadyJudged: decidedIds, onError });
   const freshById = new Map(judged.map((r) => [r.mem0_id, { ...r, text: textById.get(r.mem0_id) ?? '' }]));
 
   // Record-order manifest: carry decided rows from `existing`, take fresh rows otherwise;
@@ -172,8 +190,13 @@ export async function runJudge({ records, workdir, invoke, yes = false }) {
   await fs.writeFile(manifestPath, serializeManifest(merged));
   await fs.writeFile(path.join(workdir, 'review.md'), renderReviewMd(merged));
   const kept = countKeepers(merged);
-  console.log(`[judge] manifest + review written. kept ${kept}. STOP -- review review.md, edit manifest.jsonl, then --apply.`);
-  return { kept, manifestPath };
+  const undecided = merged.filter(isUndecided).length;
+  if (undecided) {
+    console.error(`[judge] INCOMPLETE: ${undecided} of ${merged.length} facts have no verdict. What was judged is saved in the manifest. ${HOW_TO_DECIDE}`);
+  } else {
+    console.log(`[judge] manifest + review written. kept ${kept}. STOP -- review review.md, edit manifest.jsonl, then --apply.`);
+  }
+  return { kept, undecided, manifestPath };
 }
 
 // Reusable guard for an eval/scratch collection name (never write the live import there).
@@ -195,8 +218,13 @@ export async function runApplyPreflights({ env, memory, rows, readStampFn, embed
     throw new Error(`--apply: refusing to write to scratch/eval collection '${collection}'`);
   }
 
-  // 3. Manifest validation (fail-closed).
+  // 3. Manifest validation (fail-closed). An undecided fact is stored as keep:false, so going
+  //    on would delete its earlier import as if the operator had dropped it.
   validateManifest(rows);
+  const undecided = rows.filter(isUndecided);
+  if (undecided.length) {
+    throw new Error(`--apply: nothing written: ${undecided.length} fact(s) have no verdict, the first is ${undecided[0].mem0_id}. ${HOW_TO_DECIDE}`);
+  }
 
   // 4. Embedding-stamp gate -- the importer's actual provider/model/dim (from a probe
   //    embed) must match the collection's stamp, else vectors land in a foreign space.
@@ -331,9 +359,9 @@ export async function runApplyWrite({ memory, qc, collection, userId, rows, impo
   return { written, skippedUnchanged, failed, count: counted.count };
 }
 
-// CLI dispatch. The apply path's heavy deps (@qdrant, reindex/createMemoryInstance,
-// embedding-stamp) are dynamic-imported so the module loads anywhere the stage
-// functions are imported for testing; they resolve at runtime in the deps-flat image.
+// CLI dispatch. Packages are installed in server/ only, so this file imports none by name: its OpenAI
+// and Qdrant clients come from server/lib. The apply path's heavy modules are dynamic-imported, so the
+// stage functions can be imported for testing without them.
 export async function main(argv = process.argv.slice(2), env = process.env) {
   const args = parseArgs(argv);
   // Default workdir is OUTSIDE the repo (private; holds the operator's personal facts).
@@ -344,15 +372,14 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   } else if (args.stage === 'judge') {
     const dump = await fs.readFile(path.join(workdir, 'mem0-dump.jsonl'), 'utf8');
     const records = dump.split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l));
-    await runJudge({ records, workdir, invoke: makeJudgeInvoke(env), yes: args.yes });
+    const { undecided } = await runJudge({ records, workdir, invoke: makeJudgeInvoke(env), yes: args.yes });
+    if (undecided) process.exitCode = 1;
   } else if (args.stage === 'apply') {
-    const { QdrantClient } = await import('@qdrant/js-client-rest');
     const { createMemoryInstance } = await import('./reindex.mjs');
     const { readStamp } = await import('../server/lib/embedding-stamp.mjs');
     const collection = env.QDRANT_COLLECTION || 'memories';
     const memory = await createMemoryInstance({ env, collection });
-    const { requireCheckedKnob } = await import('../server/lib/checked-knobs.mjs');
-    const qc = new QdrantClient({ host: env.QDRANT_HOST || 'localhost', port: requireCheckedKnob('QDRANT_PORT', env) });
+    const qc = await getRealClient(memory);
     const { rows } = parseManifest(await fs.readFile(args.manifest || path.join(workdir, 'manifest.jsonl'), 'utf8'));
     const { userId } = await runApplyPreflights({ env, memory, rows, readStampFn: readStamp, embedFn: (t) => embed(t) });
     if (!args.yes) {
