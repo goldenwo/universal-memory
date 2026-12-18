@@ -712,8 +712,9 @@ async function writePoints(newMemory, points, { _qdrantClient, _embedProviderOve
  * On exhaustion we throw a fresh `ProviderError` whose message includes `--resume`
  * so the CLI surface layer can print actionable guidance.
  *
- * A request that the provider refuses (`PROVIDER_CONFIG`: one text too long, or
- * more than a limit allows) is sent again in two halves too, in order, until the
+ * A request that the provider refuses for what it holds (`PROVIDER_CONFIG` with a
+ * status of `REFUSED_FOR_ITS_CONTENT`: one text too long, or more than a limit
+ * allows) is sent again in two halves too, in order, until the
  * refused entry is alone. The entries before it are then written, as they would
  * be one at a time, and its error ends the run, with the entry named.
  *
@@ -802,7 +803,7 @@ export async function runPhase3Rebuild({
           await writePoints(newMemory, part.filter((e) => e.point).map((e) => e.point), { _qdrantClient, _embedProviderOverride });
         } catch (err) {
           const limited = err instanceof ProviderError && err.class === 'PROVIDER_RATELIMIT';
-          const refused = err instanceof ProviderError && err.class === 'PROVIDER_CONFIG';
+          const refused = err instanceof ProviderError && err.class === 'PROVIDER_CONFIG' && REFUSED_FOR_ITS_CONTENT.has(err.status);
           if (!limited && !refused) throw err;
           if (refused && part.length === 1) throw entryRefused(err, part[0].id);
           if (limited) {
@@ -858,13 +859,20 @@ export async function runPhase3Rebuild({
   return { processed: processedThisRun, skipped };
 }
 
+/**
+ * The statuses with which a provider refuses a request for what it holds: a text too long, or
+ * too much in one request. Any other refusal, such as a key or a model that it does not accept,
+ * is the same for every entry, so it is not narrowed down to one and names none.
+ */
+const REFUSED_FOR_ITS_CONTENT = new Set([400, 413, 422]);
+
 /** The provider's refusal of one entry, with the entry named: every --resume stops at the same one. */
 function entryRefused(err, id) {
   return new ProviderError({
     class: err.class,
     provider: err.provider,
     status: err.status,
-    message: `the embedding provider did not take entry "${id}": ${err.message}`,
+    message: `the embedding provider refused a request that held only entry "${id}" (status ${err.status}): ${err.message}`,
     retryable: err.retryable,
     cause: err,
   });

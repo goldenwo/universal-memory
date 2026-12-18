@@ -634,6 +634,20 @@ test('Phase 3 names the entry that the provider refuses, and keeps what the prov
   await assert.rejects(() => rebuild(freshState([], ['a.md', 'notes/b.md']), { provider: oneAtATime }), named('notes/b.md'));
 });
 
+// A key or a model that the provider does not accept is refused for every entry alike.
+test('Phase 3 does not narrow down a refusal that is not about what the request holds: no entry is blamed, no request repeated', async () => {
+  for (const status of [401, 403, 404]) {
+    const thrown = new ProviderError({ class: 'PROVIDER_CONFIG', provider: 'p', status, message: 'this key is not accepted', retryable: false });
+    const provider = batchProvider({ texts: 4, before: () => { throw thrown; } });
+    const saved = [];
+    await assert.rejects(() => rebuild(freshState(['f1', 'f2', 'f3', 'f4']), { provider, saved }), (err) => err === thrown, String(status));
+    assert.equal(provider.requests.length, 1, String(status));
+    assert.deepEqual(saved.at(-1).processed_ids, []);
+    const alone = batchProvider({ texts: 1, before: () => { throw thrown; } });
+    await assert.rejects(() => rebuild(freshState(['f1', 'f2']), { provider: alone }), (err) => err === thrown, `${status}, one entry in a request`);
+  }
+});
+
 test('Phase 3 names a fact whose text is not a string, and sends nothing of it to the provider', async () => {
   const vault = { readFact: async (id) => ({ id, payload: { data: id === 'f2' ? { not: 'a text' } : `what ${id} says` } }) };
   const provider = batchProvider({ texts: 1 });
