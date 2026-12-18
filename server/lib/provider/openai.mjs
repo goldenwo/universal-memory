@@ -412,8 +412,10 @@ export async function embedMany(texts, opts = {}) {
     };
   }
   const { data, usage } = await requestEmbeddings(texts, { ...opts, model });
-  // Placed by the index of each: OpenAI documents that, and no order for the list itself.
-  const vectors = new Array(texts.length);
+  // Placed by the index of each: OpenAI documents that, and no order for the list itself. As
+  // long as the reply, so that the caller's check for one vector per text also refuses a reply
+  // with an index twice.
+  const vectors = new Array(data.length);
   for (const { index, embedding } of data) vectors[index] = embedding;
   return { vectors, usage };
 }
