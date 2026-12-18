@@ -98,3 +98,23 @@ test('judgeFacts: batches, resumes (skips already-judged), survives a batch faul
   assert.ok(!calls.some((u) => u.includes("'a'")), 'no invoke for already-judged a');
   assert.deepEqual(errors, [['rate limit', ['b']]], 'the fault is reported, with the facts it left out');
 });
+
+for (const [what, content, missed, says] of [
+  ['prose', 'Sure! '.repeat(50), ['a', 'b'], JSON.stringify('Sure! '.repeat(20))],
+  ['one fact left out', JSON.stringify({ results: [{ mem0_id: 'a', category: 'dev', reason: 'ok' }] }), ['b'], '{\\"results\\"'],
+  ['a category that does not exist', JSON.stringify({ results: [{ mem0_id: 'a', category: 'dev' }, { mem0_id: 'b', category: 'misc' }] }), ['b'], '{\\"results\\"'],
+  ['nothing', '', ['a', 'b'], 'was empty'],
+]) {
+  test(`judgeFacts: a reply of ${what} is reported, with the facts it gave no verdict and how it began`, async () => {
+    const errors = [];
+    const rows = await judgeFacts([{ mem0_id: 'a', text: 'x' }, { mem0_id: 'b', text: 'y' }], {
+      invoke: async () => ({ content }),
+      onError: (err, ids) => errors.push([err.message, ids]),
+    });
+    assert.deepEqual(rows.filter((r) => r.category === 'unjudged').map((r) => r.mem0_id), missed);
+    assert.equal(errors.length, 1);
+    assert.deepEqual(errors[0][1], missed);
+    assert.ok(errors[0][0].includes(says), errors[0][0]);
+    if (content.length > 120) assert.ok(!errors[0][0].includes(content), 'a long reply is cut short');
+  });
+}

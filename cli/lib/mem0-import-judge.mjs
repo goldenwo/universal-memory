@@ -72,8 +72,9 @@ export function buildJudgeUserPrompt(facts) {
 
 // Batch the facts, call the injected LLM `invoke(system, user) -> {content, usage}`,
 // parse each batch. A throwing/transient invoke makes that batch's ids 'unjudged'
-// (never lost) and goes to `onError(err, ids)`. `alreadyJudged` (Set of mem0_id) is
-// skipped (resume without re-spend).
+// (never lost). Whatever leaves facts of a batch 'unjudged', a failed call or a reply
+// without a usable verdict for them, goes to `onError(err, ids)` once, with those facts.
+// `alreadyJudged` (Set of mem0_id) is skipped (resume without re-spend).
 export async function judgeFacts(facts, { invoke, batchSize = 25, alreadyJudged = new Set(), onError } = {}) {
   const todo = facts.filter((f) => !alreadyJudged.has(f.mem0_id));
   const system = buildJudgeSystemPrompt();
@@ -81,15 +82,21 @@ export async function judgeFacts(facts, { invoke, batchSize = 25, alreadyJudged 
   for (let i = 0; i < todo.length; i += batchSize) {
     const batch = todo.slice(i, i + batchSize);
     const ids = batch.map((f) => f.mem0_id);
+    let rows;
+    let failure;
     try {
       const { content } = await invoke(system, buildJudgeUserPrompt(batch));
-      out.push(...parseJudgeResponse(content, ids));
+      rows = parseJudgeResponse(content, ids);
+      const missed = rows.filter((r) => r.category === 'unjudged').map((r) => r.mem0_id);
+      const text = String(content ?? '');
+      const began = text ? `began: ${JSON.stringify(text.slice(0, 120))}` : 'was empty';
+      if (missed.length) failure = [new Error(`the model's reply has no usable verdict for them. The reply ${began}`), missed];
     } catch (err) {
-      onError?.(err, ids);
-      out.push(
-        ...ids.map((id) => ({ mem0_id: id, category: 'unjudged', keep: false, reason: 'judge_error', decided_by: 'judge' })),
-      );
+      rows = ids.map((id) => ({ mem0_id: id, category: 'unjudged', keep: false, reason: 'judge_error', decided_by: 'judge' }));
+      failure = [err, ids];
     }
+    if (failure) onError?.(...failure);
+    out.push(...rows);
   }
   return out;
 }

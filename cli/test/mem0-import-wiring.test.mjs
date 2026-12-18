@@ -5,6 +5,8 @@
  * Why this file exists: a checkout has its packages in server/node_modules only, and Node looks for
  * a package from the folder of the file that imports it. The tool imported two packages by name
  * from cli/, and the other tests inject both clients, so nothing noticed they were never found.
+ * These tests notice only where no node_modules sits above cli/, as in CI; on any machine,
+ * server/test/lint/cli-no-package-imports.test.mjs refuses such an import.
  */
 
 import test, { after, before } from 'node:test';
@@ -97,7 +99,7 @@ const writeManifest = (workdir, rows) =>
 const readManifest = async (workdir) => parseManifest(await readFile(path.join(workdir, 'manifest.jsonl'), 'utf8')).rows;
 
 /** Runs the tool from a folder that is not the repo; resolves to its exit code and output. */
-async function mem0Import({ workdir, collection = `${prefix}_unused` }, ...args) {
+async function mem0Import({ workdir, collection = `${prefix}_unused`, env = {} }, ...args) {
   const child = spawn(process.execPath, [CLI, ...args, '--workdir', workdir], {
     cwd: workdir,
     env: {
@@ -113,6 +115,7 @@ async function mem0Import({ workdir, collection = `${prefix}_unused` }, ...args)
       QDRANT_COLLECTION: collection,
       MEM0_USER_ID: USER,
       MEM0_HISTORY_DB_PATH: path.join(workdir, 'history.db'),
+      ...env, // a name set to undefined is not passed on
     },
   });
   let out = '';
@@ -155,6 +158,28 @@ test('--judge with a failed call: says why, exits 1, keeps the verdicts it got a
   assert.equal(again.code, 0, again.out);
   assert.deepEqual(openai.requests.map((r) => r.ids), [['f26']]);
   assert.deepEqual(await categories(), Array(26).fill('dev'));
+});
+
+test('--judge with no key: says so and asks nothing; the cost line, and a run with nothing left to ask, need no key', async () => {
+  const workdir = tempDir('um-import-judge-');
+  await writeFile(path.join(workdir, 'mem0-dump.jsonl'), FACTS.map(({ mem0_id, text }) => `${JSON.stringify({ mem0_id, text })}\n`).join(''));
+  const noKey = { workdir, env: { OPENAI_API_KEY: undefined } };
+
+  const cost = await mem0Import(noKey, '--judge');
+  assert.equal(cost.code, 0, cost.out);
+  assert.match(cost.out, /COST: ~2 /);
+
+  openai.requests.length = 0;
+  const run = await mem0Import(noKey, '--judge', '--yes');
+  assert.equal(run.code, 1, run.out);
+  assert.match(run.out, /no verdict for 2 fact\(s\): OPENAI_API_KEY is not set/);
+  assert.deepEqual(openai.requests, []);
+
+  await writeManifest(workdir, FACTS); // every fact decided, as after a hand edit
+  const decided = await readFile(path.join(workdir, 'manifest.jsonl'), 'utf8');
+  const nothingToAsk = await mem0Import(noKey, '--judge', '--yes');
+  assert.equal(nothingToAsk.code, 0, nothingToAsk.out);
+  assert.equal(await readFile(path.join(workdir, 'manifest.jsonl'), 'utf8'), decided);
 });
 
 test('--apply: the kept fact is stored once, and a second run has nothing to write', async () => {

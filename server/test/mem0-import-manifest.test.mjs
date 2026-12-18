@@ -27,6 +27,11 @@ test('serialize/parse round-trips with a schema_version header', () => {
   assert.deepEqual(back, rows);
 });
 
+test('parseManifest reads a manifest an editor saved with a byte-order mark', () => {
+  const rows = [ok(), ok({ mem0_id: 'b', keep: false, category: 'junk' })];
+  assert.deepEqual(parseManifest(String.fromCharCode(0xFEFF) + serializeManifest(rows)).rows, rows);
+});
+
 test('parseManifest rejects an unrecognized schema_version', () => {
   const text = `{"schema_version":999}\n{"mem0_id":"a"}\n`;
   assert.throws(() => parseManifest(text), /schema_version/);

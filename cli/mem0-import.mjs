@@ -109,7 +109,8 @@ export async function runDump({ source, workdir }) {
 }
 
 // A manifest that is there but not valid (a slip in a hand edit) throws, before any paid call: taking
-// it for none would judge every fact again and overwrite the operator's decisions.
+// it for none would judge every fact again and overwrite the operator's decisions. An empty file, as
+// a write cut short leaves, holds no decisions and counts as none.
 async function readExistingManifest(p) {
   let text;
   try {
@@ -118,14 +119,18 @@ async function readExistingManifest(p) {
     if (e.code === 'ENOENT') return [];
     throw e;
   }
+  if (text.trim() === '') return [];
   return validateManifest(parseManifest(text).rows);
 }
 
-// An SDK error often says only "Connection error."; what went wrong is in its cause.
+// An SDK error often says only "Connection error."; what went wrong is in its cause. A message can
+// be a whole error page, or name a URL with a password in it: each is cut short, without the password.
 function withCauses(err) {
-  const parts = [];
-  for (let e = err; e; e = e.cause) parts.push(e.message || e.code || String(e));
-  return parts.join(': ');
+  const chain = new Set();
+  for (let e = err; e && !chain.has(e); e = e.cause) chain.add(e);
+  return [...chain]
+    .map((e) => String(e.message || e.code || e).replace(/\/\/[^/?#\s]*@/g, '//').slice(0, 300))
+    .join(': ');
 }
 
 // Build the prod LLM invoke (the facts model by default). Injected as a seam in tests;
@@ -133,6 +138,9 @@ function withCauses(err) {
 // a model without temperature 0 (the luna models) is not sent one (2026-10-23 migration).
 export function makeJudgeInvoke(env, { client: providedClient } = {}) {
   return async (system, user) => {
+    // Without a key the SDK would take the process's own, which is not the env this was given.
+    // Checked at the call, so a run with nothing left to ask needs no key.
+    if (!providedClient && !env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not set');
     const client = providedClient ?? await createOpenAiClient(env.OPENAI_API_KEY);
     const model = env.UM_IMPORT_JUDGE_MODEL || env.UM_FACTS_MODEL || openaiDefaults.factsModel;
     const resp = await client.chat.completions.create({

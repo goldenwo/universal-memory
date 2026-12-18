@@ -4,8 +4,10 @@
  * The manifest is the durable, re-importable source of truth for the curated corpus
  * (text + provenance + keep/drop decision). It carries a schema_version so a future
  * importer can reject/migrate an old manifest rather than silently misread it. `keep`
- * is an INDEPENDENT stored field once the manifest exists — --apply gates SOLELY on it
- * and never re-derives from category, so operator override-keep/drop is honored exactly.
+ * is an INDEPENDENT stored field once the manifest exists — --apply keeps or drops by it
+ * alone and never re-derives it from category, so operator override-keep/drop is honored
+ * exactly. Before that, --apply refuses to run at all while a row is still undecided
+ * (isUndecided below), because such a row is stored as keep:false.
  *
  * Spec: docs/plans/2026-06-27-mem0-import-spec.md §4.3, §5, §6.
  */
@@ -20,7 +22,9 @@ export function serializeManifest(rows) {
 }
 
 export function parseManifest(text) {
-  const lines = text.split('\n').filter((l) => l.trim() !== '');
+  // Some Windows editors save UTF-8 with a byte-order mark (U+FEFF), which JSON.parse refuses.
+  const body = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
+  const lines = body.split('\n').filter((l) => l.trim() !== '');
   if (lines.length === 0) throw new Error('manifest: empty');
   let header;
   try {
@@ -58,8 +62,9 @@ export function validateManifest(rows) {
   return rows;
 }
 
-// A fact nobody has decided: the judge gave no verdict, and neither did the operator. The judge never
-// sets `keep` on such a row, so one that has it was kept by the operator.
+// A fact nobody has decided: the judge gave no verdict, and neither did the operator. The judge writes
+// keep:false on every unjudged row (normalizeRow and judgeFacts' catch in mem0-import-judge.mjs), so
+// keep:true on one means the operator kept it.
 export function isUndecided(row) {
   return row.category === 'unjudged' && row.decided_by !== 'user' && row.keep === false;
 }

@@ -93,6 +93,38 @@ test('runJudge: a reply that leaves a fact out counts as no verdict, like a fail
   assert.equal(res.kept, 1);
 });
 
+const selfCaused = new Error('boom');
+selfCaused.cause = selfCaused;
+for (const [what, err, says] of [
+  ['with causes names each', new Error('Connection error.', { cause: new Error('fetch failed', { cause: new Error('bad port') }) }), 'Connection error.: fetch failed: bad port'],
+  ['that is its own cause is named once', selfCaused, 'boom'],
+  ['that is a whole error page is cut short', new Error(`502 ${'<html>'.repeat(200)}`), `502 ${'<html>'.repeat(200)}`.slice(0, 300)],
+  ['names a URL without the password in it',
+    new Error('Connection error.', { cause: new TypeError('Request cannot be constructed from a URL that includes credentials: https://user:your-password@proxy.example/v1/chat/completions') }),
+    'Connection error.: Request cannot be constructed from a URL that includes credentials: https://proxy.example/v1/chat/completions'],
+  ['names a URL without a password that has an @ in it', new TypeError('bad URL https://user:your@password@proxy.example/v1 given'), 'bad URL https://proxy.example/v1 given'],
+  ...['404 at https://api.example/v1?user=a@b.example', '404 at https://api.example?user=a@b.example', '404 at https://api.example#a@b.example, ask a@b.example']
+    .map((plain) => ['names a URL that has no password as it is', new Error(plain), plain]),
+]) {
+  test(`runJudge: a failed call's error ${what}`, async (t) => {
+    const dir = tempDir('mem0imp-');
+    const logged = t.mock.method(console, 'error', () => {});
+    const res = await runJudge({ records: [{ mem0_id: 'm1', text: 'a' }], workdir: dir, invoke: async () => { throw err; }, yes: true });
+    assert.equal(res.undecided, 1);
+    assert.equal(logged.mock.calls[0].arguments[0], `[judge] FAILED: no verdict for 1 fact(s): ${says}`);
+  });
+}
+
+test('runJudge: an empty manifest file, as a write cut short leaves, counts as none', async () => {
+  const invoke = async () => ({ content: JSON.stringify({ results: [{ mem0_id: 'm1', category: 'dev', reason: 'x' }] }) });
+  for (const left of ['', '\n']) {
+    const dir = tempDir('mem0imp-');
+    await writeManifest(dir, left);
+    const res = await runJudge({ records: [{ mem0_id: 'm1', text: 'a' }], workdir: dir, invoke, yes: true });
+    assert.deepEqual([res.kept, res.undecided], [1, 0]);
+  }
+});
+
 for (const [slip, message] of [['"keep":true,,', /malformed JSON on data line 1/], ['"keep":"true"', /line 1: keep must be a boolean/]]) {
   test(`runJudge: a manifest edited to ${slip} stops the stage before a paid call and is not overwritten`, async () => {
     const dir = tempDir('mem0imp-');

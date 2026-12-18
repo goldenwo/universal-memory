@@ -26,6 +26,19 @@ test('makeJudgeInvoke falls back to the openai provider\'s facts default', async
   assert.equal(client.calls[0].model, defaults.factsModel);
 });
 
+test('makeJudgeInvoke with no key in the env it was given asks nothing, though the process has a key', async (t) => {
+  const saved = { OPENAI_API_KEY: process.env.OPENAI_API_KEY, OPENAI_BASE_URL: process.env.OPENAI_BASE_URL };
+  t.after(() => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  process.env.OPENAI_API_KEY = 'your-api-key';
+  process.env.OPENAI_BASE_URL = 'http://127.0.0.1:1/v1'; // nothing listens there
+  await assert.rejects(() => makeJudgeInvoke({})('sys', 'user'), /^Error: OPENAI_API_KEY is not set$/);
+});
+
 test('makeJudgeInvoke keeps temperature 0 and JSON mode on a legacy model', async () => {
   const client = capturingClient();
   const out = await makeJudgeInvoke({ OPENAI_API_KEY: 'sk-x', UM_IMPORT_JUDGE_MODEL: 'gpt-4o-mini' }, { client })('sys', 'user');
