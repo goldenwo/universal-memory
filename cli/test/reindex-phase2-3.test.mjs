@@ -613,6 +613,17 @@ test('Phase 3 stops on Ctrl-C during the last batch too; --resume has nothing le
   assert.equal(state.phase_completed, 3);
 });
 
+test('Phase 3 stops on Ctrl-C while its last checkpoint is written too: all is recorded, and the swap waits for --resume', async () => {
+  const controller = new AbortController();
+  const state = freshState(['f1', 'f2']);
+  const result = await rebuild(state, {
+    provider: batchProvider(), abortSignal: controller.signal,
+    checkpoint: { write: async (s) => { if (s.phase_completed === 3) controller.abort(); } },
+  });
+  assert.deepEqual(result, { processed: 2, skipped: 0, cancelled: true });
+  assert.equal(state.phase_completed, 3);
+});
+
 // One text too long fails its whole request. One at a time, everything before it was written.
 test('Phase 3 narrows a refused batch down to the entry the provider refuses: the ones before it are written and recorded', async () => {
   const ids = ['f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 'f8'];

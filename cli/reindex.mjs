@@ -744,9 +744,11 @@ async function writePoints(newMemory, points, { _qdrantClient, _embedProviderOve
  * @param {number} [params.retryBaseMs=1000] - Base delay for exponential backoff. Tests pass 0.
  * @param {AbortSignal} [params.abortSignal] - Optional cancellation signal. When
  *   aborted, the rebuild loop persists progress + returns `{ cancelled: true }`
- *   without bumping `phase_completed`; a wait for a rate limit is cut short. Pair
- *   with `installSigintHandler` to wire a Ctrl-C handler in CLI driver scripts.
- * @returns {Promise<{ processed: number, cancelled?: boolean }>}
+ *   without bumping `phase_completed`; a wait for a rate limit is cut short. Aborted
+ *   while the last checkpoint is written, the result is `cancelled` with the phase
+ *   completed, so the caller does not go on. Pair with `installSigintHandler` to
+ *   wire a Ctrl-C handler in CLI driver scripts.
+ * @returns {Promise<{ processed: number, skipped?: number, cancelled?: boolean }>}
  */
 export async function runPhase3Rebuild({
   newMemory,
@@ -856,7 +858,9 @@ export async function runPhase3Rebuild({
   state.phase_completed = 3;
   await checkpoint.write(state);
 
-  return { processed: processedThisRun, skipped };
+  // A stop that was asked for while that was written is kept too: nothing is left to embed, and
+  // --resume goes on to the swap.
+  return { processed: processedThisRun, skipped, ...(abortSignal?.aborted && { cancelled: true }) };
 }
 
 /**
