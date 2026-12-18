@@ -10,7 +10,7 @@ import { umAdd } from '../../server/lib/add.mjs';
 import { tempDir } from '../../server/test/helpers/tmpdir.mjs';
 import { vectorFor } from './helpers/backends.mjs';
 
-// T21: rebuildOne now calls umAdd instead of newMemory.add, so newMemory must
+// T21: docPoint (once rebuildOne) calls umAdd instead of newMemory.add, so newMemory must
 // carry config.vectorStore.config.collectionName. Inject _qdrantClient and
 // _embedProviderOverride via runPhase3Rebuild to avoid real Qdrant/embed calls.
 function makeMemory() {
@@ -66,7 +66,7 @@ test('Phase 3 reports a fact with no text and does not count it as rebuilt', asy
   assert.match(lines.join(''), /skipped f1: no_text/);
 });
 
-// Issue #37 audit follow-up: the conditional read at rebuildOne (`frontmatter.userId
+// Issue #37 audit follow-up: the conditional read at docPoint (once rebuildOne) (`frontmatter.userId
 // ?? RESOLVED_USER_ID`) is forward-compat for callers that supply explicit camel
 // `userId` in frontmatter. The canonical schema does not define userId, so
 // production today always takes the fallback. This test keeps the conditional

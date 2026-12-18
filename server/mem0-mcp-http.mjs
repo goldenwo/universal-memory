@@ -856,7 +856,7 @@ async function reindexDoc(relPath) {
 	// D1 (R14 symmetric): vault reindex deletes-then-rewrites; without
 	// _systemMigration:true, dedup could inadvertently merge the rebuilt doc
 	// into a different doc's record under the same userId. Bypass is the
-	// same class as cli/reindex.mjs's rebuildOne (spec R14).
+	// same class as cli/reindex.mjs's docPoint (spec R14).
 	await withRetry(() =>
 		umAdd({ memory, text: docText, userId: USER_ID, metadata, infer: false, _systemMigration: true })
 			.catch((e) => { throw tagRetryable(e); })

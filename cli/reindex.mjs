@@ -749,6 +749,8 @@ async function writePoints(newMemory, points, { _qdrantClient, _embedProviderOve
  *   completed, so the caller does not go on. Pair with `installSigintHandler` to
  *   wire a Ctrl-C handler in CLI driver scripts.
  * @returns {Promise<{ processed: number, skipped?: number, cancelled?: boolean }>}
+ *   Whether the phase is complete is in `state.phase_completed`, also for a `cancelled`
+ *   result; `skipped` is left out of a result that stopped before that.
  */
 export async function runPhase3Rebuild({
   newMemory,
