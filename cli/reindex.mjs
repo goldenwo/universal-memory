@@ -37,10 +37,13 @@
  *
  * Phase 3 (rebuild) — write every snapshot entry into the new collection with a
  * fresh embedding: a vault doc as the server indexes it, a fact-only entry as the
- * same point (id and payload unchanged). Three rules govern the rebuild loop:
+ * same point (id and payload unchanged). Entries go in batches: one request to the
+ * provider and one upsert for as many as the provider takes (`embedBatch` in its
+ * module). Three rules govern the rebuild loop:
  *   • Resume-safe: entries already in `state.processed_ids` are skipped on
  *     replay. The CLI tolerates being re-run after a crash without re-embedding
- *     completed entries (the dominant cost driver).
+ *     completed entries (the dominant cost driver). Entries that were written and
+ *     not recorded are written again as the same points.
  *   • Rate-limit retries: on `PROVIDER_RATELIMIT` class errors, retry with
  *     exponential backoff up to `maxRetries`. On exhaustion, write a checkpoint
  *     and surface the error with `--resume` instructions so the operator can
@@ -112,16 +115,18 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import readline from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
-import { ProviderError } from '../server/lib/provider/errors.mjs';
+import { ProviderError, REFUSED_FOR_ITS_CONTENT } from '../server/lib/provider/errors.mjs';
 import { umAdd } from '../server/lib/add.mjs';
-import { embed, expectedEmbeddingDim, getEmbedderConfig } from '../server/lib/embed.mjs';
+import { embed, embedBatchOf, embedMany, expectedEmbeddingDim, getEmbedderConfig } from '../server/lib/embed.mjs';
 import { readStamp, writeStamp } from '../server/lib/embedding-stamp.mjs';
 import { umGetEvery } from '../server/lib/mem0-read.mjs';
 import { getRealClient } from '../server/lib/qdrant-client-resolver.mjs';
 import { requireCheckedKnob, serverUrl } from '../server/lib/checked-knobs.mjs';
 import { parseFrontmatter } from '../server/lib/frontmatter.mjs';
+import { NOOP_METRICS } from '../server/lib/metrics.mjs';
 import { resolveHistoryDbPath } from '../server/lib/history-db-path.mjs';
 import { indexRecord } from '../server/lib/index-record.mjs';
 import { createCollections, memoryAt } from './lib/collections.mjs';
@@ -129,7 +134,7 @@ import { assertShapeHasDim, runPhase4Stamp, runPhase5Swap, runPhase6Verify } fro
 import { runPhase7Report } from './lib/archive.mjs';
 
 const SCHEMA_VERSION = 1;
-// v0.8 G2 — userId resolution for rebuildOne. Mirrors server/mem0-mcp-http.mjs:182
+// v0.8 G2 — userId resolution for docPoint. Mirrors server/mem0-mcp-http.mjs:182
 // (env var MEM0_USER_ID, default 'test-user' since cli is not IS_MAIN). Kept local
 // rather than promoted to a shared constants module because only one CLI call
 // site needs it. Promote if a third call site appears.
@@ -143,18 +148,21 @@ const ESTIMATE_TOKENS_PER_ENTRY = 200;
 // Phase 3 rebuild defaults — kept as named constants so CLI flag wiring (and
 // future tuning) has a single source of truth. Tests override via DI to avoid
 // real wall-clock waits.
-const DEFAULT_MAX_RETRIES = 3;
+//
+// The waits add up to 63 s: providers count their limits per minute, and a run that sends
+// batches gets to them where one entry at a time did not.
+const DEFAULT_MAX_RETRIES = 6;
 const DEFAULT_PROGRESS_EVERY = 100;
-const DEFAULT_RETRY_BASE_MS = 100;
+const DEFAULT_RETRY_BASE_MS = 1000;
 
 /**
  * Register a SIGINT (Ctrl-C) handler that aborts the provided AbortController
  * so cancellable phases (currently `runPhase3Rebuild`) stop cleanly between
- * entries. Pair with `runPhase3Rebuild({ abortSignal: controller.signal })`.
+ * batches of entries. Pair with `runPhase3Rebuild({ abortSignal: controller.signal })`.
  *
  * Behaviour:
  *   - First Ctrl-C → controller.abort() + a one-line notice on `out`. The
- *     in-flight rebuild entry finishes; the next loop iteration observes the
+ *     in-flight batch finishes; the next loop iteration observes the
  *     signal, persists progress, and returns `{ cancelled: true }`.
  *   - Second Ctrl-C → if `exitOnSecond` (default), `process.exit(130)` to
  *     force-bail when a phase isn't checking the signal yet (e.g. server-probe
@@ -188,7 +196,7 @@ export function installSigintHandler({ controller, out = process.stderr, exitOnS
     firstSeen = true;
     controller.abort();
     out.write(
-      '\n[reindex] cancellation requested; will stop after the current entry, then write a resumable checkpoint. Press Ctrl-C again to force-exit.\n',
+      '\n[reindex] cancellation requested; will stop after the current batch of entries, then write a resumable checkpoint. Press Ctrl-C again to force-exit.\n',
     );
   };
   process.on('SIGINT', handler);
@@ -596,56 +604,45 @@ async function listIndexableVaultDocs(vaultDir) {
 }
 
 /**
- * Sleep for `ms` milliseconds. Lifted to a named function so tests that want
- * to override timing (none in DE10 — the tests stub on attempt count, not
- * wall-clock) have a single seam.
- */
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
-/**
- * Write one fact-only entry into the new collection: the same point, with a new vector. The
+ * A fact-only entry as the point to write, without its vector: the same point as before. The
  * id and payload stay as they are, because other points refer to the id (supersededBy) and the
  * payload is the only record of when and from where the fact came. It does not go through umAdd,
  * which would give it a new id and date and refuses a payload that has the server's own fields
  * (surfaces, dedupCount, ...), as every stored fact does.
  */
-async function rebuildFact(newMemory, vault, id, { _qdrantClient, _embedProviderOverride }) {
+async function factPoint(vault, id) {
   const { payload } = await vault.readFact(id);
-  if (!payload.data) return { ok: false, reason: 'no_text' };
-  const { vector } = await embed(payload.data, { _providerOverride: _embedProviderOverride });
-  const client = _qdrantClient ?? await getRealClient(newMemory);
-  await client.upsert(newMemory.config.vectorStore.config.collectionName, { points: [{ id, vector, payload }] });
-  return undefined;
+  if (!payload.data) return { refused: 'no_text' };
+  if (typeof payload.data !== 'string') throw new Error(`the text of fact "${id}" is not a string, so it cannot be embedded`);
+  return { id, payload };
 }
 
 /**
- * Re-embed a single entry into the new collection: a vault doc (`*.md`) from its file through
- * umAdd, anything else as a fact (rebuildFact). Resolves to `{ ok: false, reason }` for an entry
- * that is not written.
+ * A vault doc as the point to write into `newMemory`, without its vector. umAdd makes the payload,
+ * so a doc is stored as the server stores it; its own embedding and write are left out, because
+ * both are done for a whole batch. umAdd also gives every write a random id. Here the id comes from
+ * the collection and the path, so that a doc which a killed run wrote and did not record is
+ * written over, not twice.
  */
-async function rebuildOne(newMemory, vault, id, { _qdrantClient, _embedProviderOverride } = {}) {
-  if (!String(id).endsWith('.md')) return rebuildFact(newMemory, vault, id, { _qdrantClient, _embedProviderOverride });
+async function docPoint(newMemory, vault, id, add) {
   const parsed = await vault.read(id).catch((err) => {
     if (err.code !== 'ENOENT') throw err;
     throw new Error(`${id} is gone from the vault since this reindex listed it; run again without --resume to start over`, { cause: err });
   });
-  const { frontmatter } = parsed;
   // #362: a vault doc is rebuilt as reindexDoc writes it (title + body, schema_version
   // metadata). A path the rule refuses — only possible when resuming a snapshot taken
   // before #362 — is reported to the caller and never written.
   const rec = indexRecord(parsed);
-  if (!rec.ok) return rec;
-  const { text, metadata } = rec;
-  await umAdd({
+  if (!rec.ok) return { refused: rec.reason };
+  const written = [];
+  await add({
     memory: newMemory,
-    text,
+    text: rec.text,
     // forward-compat: no current writer emits userId in vault frontmatter
     // (canonical schema in docs/frontmatter-schema.md does not define it),
     // so RESOLVED_USER_ID is the always-fires path in production.
-    userId: frontmatter.userId ?? RESOLVED_USER_ID,
-    metadata,
+    userId: parsed.frontmatter.userId ?? RESOLVED_USER_ID,
+    metadata: rec.metadata,
     infer: false,
     // D1 R14: reindex Phase 3 must bypass dedup. Without _systemMigration:true,
     // a rebuild would inadvertently merge the rebuilt doc into a different
@@ -653,34 +650,90 @@ async function rebuildOne(newMemory, vault, id, { _qdrantClient, _embedProviderO
     // server-internal seam (NOT in metadata — see G11 trust boundary in spec
     // §4.5.1; metadata.systemMigration is REJECTED at umAdd entry).
     _systemMigration: true,
-    _qdrantClient,
-    _embedProviderOverride,
+    metrics: NOOP_METRICS,
+    _embedProviderOverride: { embed: async () => ({ vector: null }) },
+    _qdrantClient: { upsert: async (_collection, { points }) => { written.push(...points); } },
   });
-  return undefined;
+  // A doc is one point here, and counts as one before the swap: more would be left out unseen.
+  if (written.length !== 1) throw new Error(`umAdd wrote ${written.length} points for ${id}, where a reindex takes exactly one for a doc`);
+  return { id: docPointId(newMemory.config.vectorStore.config.collectionName, id), payload: written[0].payload };
 }
 
 /**
- * Phase 3 (rebuild) — write every snapshot entry into the new collection.
+ * A UUID, which is what Qdrant takes for an id besides a number. A killed run and its --resume
+ * must get the same one, also when the code was updated in between: a change here goes with a
+ * new schema version of the checkpoint, so that a run from before it is not resumed. That
+ * version is SCHEMA_VERSION in this file and in cli/lib/checkpoint.mjs, to be changed together.
+ */
+function docPointId(collection, relPath) {
+  const hex = createHash('sha256').update(JSON.stringify([collection, relPath])).digest('hex');
+  return [hex.slice(0, 8), hex.slice(8, 12), `8${hex.slice(13, 16)}`, `8${hex.slice(17, 20)}`, hex.slice(20, 32)].join('-');
+}
+
+/**
+ * The entries `ids`, read and cut into batches that the embedding provider takes in one request:
+ * lists of `{ id, point }`, or `{ id, refused }` for an entry that is not to be written. Once
+ * `abortSignal` is aborted it reads no further entry and ends.
+ */
+async function* batchesOf(ids, { newMemory, vault, limit, abortSignal, _umAdd }) {
+  let batch = [];
+  let bytes = 0;
+  for (const id of ids) {
+    if (abortSignal?.aborted) return;
+    const { refused, ...point } = String(id).endsWith('.md') ? await docPoint(newMemory, vault, id, _umAdd) : await factPoint(vault, id);
+    const size = refused ? 0 : Buffer.byteLength(point.payload.data);
+    if (batch.length > 0 && (batch.length >= limit.texts || bytes + size > limit.bytes)) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(refused ? { id, refused } : { id, point });
+    bytes += size;
+  }
+  if (batch.length > 0) yield batch;
+}
+
+/** Embeds and writes `points`, with one request to the provider and one to Qdrant. */
+async function writePoints(newMemory, points, { _qdrantClient, _embedProviderOverride }) {
+  if (points.length === 0) return;
+  const { vectors } = await embedMany(points.map((p) => p.payload.data), { _providerOverride: _embedProviderOverride });
+  const client = _qdrantClient ?? await getRealClient(newMemory);
+  await client.upsert(newMemory.config.vectorStore.config.collectionName, {
+    points: points.map(({ id, payload }, i) => ({ id, vector: vectors[i], payload })),
+  });
+}
+
+/**
+ * Phase 3 (rebuild) — write every snapshot entry into the new collection, in batches.
  *
  * Resume contract: entries already in `state.processed_ids` are filtered out
- * before the loop runs. After a successful add, `state.processed_ids.push(id)`
- * runs synchronously so the in-memory state matches what we will persist at
- * the next checkpoint write.
+ * before the loop runs. After a batch is written, the ids of all its entries are
+ * pushed there in one go, so the in-memory state matches what we will persist at
+ * the next checkpoint write. An entry that was written but not recorded (a killed
+ * process) is written again on `--resume`, as the same point.
  *
- * Retry contract (Adv-4): on `PROVIDER_RATELIMIT`-class errors we retry with
- * exponential backoff (`baseMs * 2^attempt`) up to `maxRetries`. On exhaustion
- * we write the checkpoint (so the operator's next `--resume` skips everything
- * we already processed) and throw a fresh `ProviderError` whose message
- * includes `--resume` so the CLI surface layer can print actionable guidance.
- * Non-rate-limit errors (e.g., `PROVIDER_UPSTREAM`, network blips) propagate
- * immediately — phase 3 doesn't second-guess the operator on configuration or
- * data-shape failures — but we still best-effort-persist progress made BEFORE
- * the failed entry so a `--resume` after the operator addresses the root cause
- * picks up from the last completed entry rather than replaying the whole phase.
+ * Retry contract (Adv-4): on `PROVIDER_RATELIMIT`-class errors we wait with
+ * exponential backoff (`baseMs * 2^attempt`), up to `maxRetries` times in a row,
+ * and send the batch again in two halves: a batch larger than the account may send
+ * in a minute would be refused however long we wait, and again on every `--resume`.
+ * On exhaustion we throw a fresh `ProviderError` whose message includes `--resume`
+ * so the CLI surface layer can print actionable guidance.
  *
- * Atomic phase-advance contract: the FINAL entry's `processed_ids.push` AND
+ * A request that the provider refuses for what it holds (`PROVIDER_CONFIG` with a
+ * status of `REFUSED_FOR_ITS_CONTENT`: one text too long, or more than a limit
+ * allows) is sent again in two halves too, in order, until the
+ * refused entry is alone. The entries before it are then written, as they would
+ * be one at a time, and its error ends the run, with the entry named.
+ *
+ * Every error that ends the phase (the refused entry, exhausted retries,
+ * `PROVIDER_UPSTREAM`, network blips, an unreadable file) propagates after a
+ * best-effort checkpoint write, so a `--resume` after the operator addresses the
+ * root cause picks up from the last completed batch rather than replaying the
+ * whole phase.
+ *
+ * Atomic phase-advance contract: the FINAL batch's `processed_ids.push` AND
  * `phase_completed = 3` are bundled into a single terminal
- * `checkpoint.write(state)` call. Any per-entry progress writes triggered by
+ * `checkpoint.write(state)` call. Any progress writes triggered by
  * `progressEvery` happen BEFORE this terminal write — they NEVER set
  * `phase_completed = 3`. This avoids the crash window where phase 3's last
  * entry succeeds but the next CLI run sees `phase_completed = 2` and replays
@@ -693,14 +746,18 @@ async function rebuildOne(newMemory, vault, id, { _qdrantClient, _embedProviderO
  *   and sets `phase_completed`.
  * @param {{ write: (s: object) => Promise<void> }} params.checkpoint
  * @param {{ read: (path: string) => Promise<{ frontmatter: object, body: string }>, readFact: (id: string) => Promise<{ id: string, payload: object }> }} params.vault
- * @param {number} [params.maxRetries=3]    - Per-entry retry budget on PROVIDER_RATELIMIT.
- * @param {number} [params.progressEvery=100] - Write a progress checkpoint every N entries.
- * @param {number} [params.retryBaseMs=100] - Base delay for exponential backoff. Tests pass 0.
+ * @param {number} [params.maxRetries=6]    - Retries in a row on PROVIDER_RATELIMIT, without a write in between.
+ * @param {number} [params.progressEvery=100] - Write a progress checkpoint when this many entries were done since the last.
+ * @param {number} [params.retryBaseMs=1000] - Base delay for exponential backoff. Tests pass 0.
  * @param {AbortSignal} [params.abortSignal] - Optional cancellation signal. When
  *   aborted, the rebuild loop persists progress + returns `{ cancelled: true }`
- *   without bumping `phase_completed`. Pair with `installSigintHandler` to wire
- *   a Ctrl-C handler in CLI driver scripts.
- * @returns {Promise<{ processed: number, cancelled?: boolean }>}
+ *   without bumping `phase_completed`; a wait for a rate limit is cut short. Aborted
+ *   while the last checkpoint is written, the result is `cancelled` with the phase
+ *   completed, so the caller does not go on. Pair with `installSigintHandler` to
+ *   wire a Ctrl-C handler in CLI driver scripts.
+ * @returns {Promise<{ processed: number, skipped?: number, cancelled?: boolean }>}
+ *   Whether the phase is complete is in `state.phase_completed`, also for a `cancelled`
+ *   result; `skipped` is left out of a result that stopped before that.
  */
 export async function runPhase3Rebuild({
   newMemory,
@@ -714,6 +771,8 @@ export async function runPhase3Rebuild({
   out = process.stderr,
   _qdrantClient,
   _embedProviderOverride,
+  _sleep = sleep,
+  _umAdd = umAdd,
 }) {
   const snapshot = state.snapshot || { vault_paths: [], fact_ids: [] };
   let skipped = 0;
@@ -734,86 +793,109 @@ export async function runPhase3Rebuild({
   }
 
   let processedThisRun = 0;
-  for (let i = 0; i < todo.length; i++) {
-    // Graceful-cancel check (SIGINT via installSigintHandler, or any caller-
-    // provided AbortSignal). Stops between entries so the in-flight rebuildOne
-    // is never interrupted mid-write. Persist whatever was completed before
-    // bailing — phase_completed stays unset so a subsequent --resume picks up
-    // here; processed_ids carries the durability of completed entries.
-    if (abortSignal?.aborted) {
-      try { await checkpoint.write(state); } catch (_e) { /* best-effort */ }
-      return { processed: processedThisRun, cancelled: true };
-    }
-    const id = todo[i];
-    const isLast = i === todo.length - 1;
-
-    // Per-entry retry loop. Exponential backoff on PROVIDER_RATELIMIT only;
-    // every other error class propagates immediately.
-    let attempt = 0;
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
-      try {
-        const refused = await rebuildOne(newMemory, vault, id, { _qdrantClient, _embedProviderOverride });
-        if (refused?.ok === false) {
-          // Marked processed below, so a resume does not retry it.
-          skipped += 1;
-          state.skipped = (state.skipped ?? 0) + 1;
-          out.write(`[reindex] phase 3: skipped ${id}: ${refused.reason} (not indexed by the server)\n`);
+  let unsaved = 0;
+  let attempt = 0;
+  const limit = embedBatchOf({ _providerOverride: _embedProviderOverride });
+  // Graceful cancel (SIGINT via installSigintHandler, or any caller-provided
+  // AbortSignal), looked at between writes so one is never interrupted midway.
+  // phase_completed stays unset so a subsequent --resume picks up here;
+  // processed_ids carries the durability of completed entries.
+  const cancel = async () => {
+    try { await checkpoint.write(state); } catch (_e) { /* best-effort */ }
+    return { processed: processedThisRun, cancelled: true };
+  };
+  try {
+    for await (const batch of batchesOf(todo, { newMemory, vault, limit, abortSignal, _umAdd })) {
+      // What is left of this batch: one part, or more after the provider did not take it whole.
+      const parts = [batch];
+      while (parts.length > 0) {
+        if (abortSignal?.aborted) return await cancel();
+        const part = parts[0];
+        try {
+          await writePoints(newMemory, part.filter((e) => e.point).map((e) => e.point), { _qdrantClient, _embedProviderOverride });
+        } catch (err) {
+          const limited = err instanceof ProviderError && err.class === 'PROVIDER_RATELIMIT';
+          const refused = err instanceof ProviderError && err.class === 'PROVIDER_CONFIG' && REFUSED_FOR_ITS_CONTENT.has(err.status);
+          if (!limited && !refused) throw err;
+          if (refused && part.length === 1) throw entryRefused(err, part[0].id);
+          if (limited) {
+            if (attempt >= maxRetries) throw rateLimitExhausted(err, part, maxRetries);
+            const delay = retryBaseMs * 2 ** attempt;
+            attempt += 1;
+            out.write(
+              `[reindex] phase 3: the provider's rate limit is reached; waiting ${Math.ceil(delay / 1000)} s ` +
+              `(it says: ${withoutKeys(err.message, process.env)})\n`,
+            );
+            await _sleep(delay, undefined, { signal: abortSignal }).catch(() => {}); // aborted: seen above
+          }
+          const half = Math.ceil(part.length / 2);
+          if (part.length > 1) parts.splice(0, 1, part.slice(0, half), part.slice(half));
+          continue;
         }
-        break;
-      } catch (err) {
-        const isRateLimit = err instanceof ProviderError && err.class === 'PROVIDER_RATELIMIT';
-        if (!isRateLimit) {
-          // Persist progress made before this entry so --resume can pick up
-          // after a transient upstream error (PROVIDER_UPSTREAM, network blip,
-          // etc.). Best-effort: a checkpoint write failure must not mask the
-          // original error the operator needs to see.
-          try { await checkpoint.write(state); } catch (_e) { /* best-effort */ }
-          throw err;
+        parts.shift();
+        attempt = 0;
+        for (const { id, refused } of part) {
+          if (refused) {
+            // Marked processed like the rest, so a resume does not retry it.
+            skipped += 1;
+            state.skipped = (state.skipped ?? 0) + 1;
+            out.write(`[reindex] phase 3: skipped ${id}: ${refused} (not indexed by the server)\n`);
+          }
+          state.processed_ids.push(id);
         }
-        if (attempt >= maxRetries) {
-          // Exhausted the budget. Persist whatever we managed to complete so
-          // the next --resume picks up exactly where we left off, then throw
-          // a fresh PROVIDER_RATELIMIT with --resume guidance baked in.
-          try { await checkpoint.write(state); } catch (_e) { /* best-effort */ }
-          throw new ProviderError({
-            class: 'PROVIDER_RATELIMIT',
-            provider: err.provider,
-            status: err.status,
-            message: `phase-3 rate-limit retries exhausted (${maxRetries} attempts) on entry "${id}": ${err.message}; pass --resume to continue from the last completed entry once the provider quota recovers, and keep the server stopped until then`,
-            retryable: true,
-            cause: err,
-          });
+        processedThisRun += part.length;
+        unsaved += part.length;
+        if (unsaved >= progressEvery && processedThisRun < todo.length) {
+          // Progress checkpoint — phase_completed deliberately NOT bumped here.
+          await checkpoint.write(state);
+          unsaved = 0;
         }
-        const delay = retryBaseMs > 0 ? retryBaseMs * Math.pow(2, attempt) : 0;
-        if (delay > 0) await sleep(delay);
-        attempt += 1;
       }
     }
-
-    state.processed_ids.push(id);
-    processedThisRun += 1;
-
-    if (isLast) {
-      // Terminal atomic write — Adv-4 contract: phase_completed AND the final
-      // processed_id MUST land in the same writeCheckpoint call.
-      state.phase_completed = 3;
-      await checkpoint.write(state);
-    } else if (processedThisRun % progressEvery === 0) {
-      // Progress checkpoint — phase_completed deliberately NOT bumped here.
-      await checkpoint.write(state);
-    }
+  } catch (err) {
+    // Persist the progress made before this entry. Best-effort: a checkpoint write
+    // failure must not mask the original error the operator needs to see.
+    try { await checkpoint.write(state); } catch (_e) { /* best-effort */ }
+    throw err;
   }
 
-  // Edge case: snapshot was empty or fully covered by processed_ids on resume.
-  // Still need to advance phase_completed = 3 so phase 4 can run; do it in one
-  // write to honour the atomic contract.
-  if (todo.length === 0 && state.phase_completed !== 3) {
-    state.phase_completed = 3;
-    await checkpoint.write(state);
-  }
+  // The operator was told that the run stops, and the phases after this one swap the collection in.
+  if (abortSignal?.aborted) return await cancel();
 
-  return { processed: processedThisRun, skipped };
+  // Terminal atomic write — Adv-4 contract: phase_completed AND the last
+  // processed_ids MUST land in the same writeCheckpoint call. Also when there was
+  // nothing (left) to do, so phase 4 can run.
+  state.phase_completed = 3;
+  await checkpoint.write(state);
+
+  // A stop that was asked for while that was written is kept too: nothing is left to embed, and
+  // --resume goes on to the swap.
+  return { processed: processedThisRun, skipped, ...(abortSignal?.aborted && { cancelled: true }) };
+}
+
+/** The provider's refusal of one entry, with the entry named: every --resume stops at the same one. */
+function entryRefused(err, id) {
+  return new ProviderError({
+    class: err.class,
+    provider: err.provider,
+    status: err.status,
+    message: `the embedding provider refused a request that held only entry "${id}" (status ${err.status}): ${err.message}`,
+    retryable: err.retryable,
+    cause: err,
+  });
+}
+
+/** The rate-limit error that ends the phase, with what to do next. */
+function rateLimitExhausted(err, part, maxRetries) {
+  const entries = part.length === 1 ? `entry "${part[0].id}"` : `${part.length} entries from "${part[0].id}" on`;
+  return new ProviderError({
+    class: 'PROVIDER_RATELIMIT',
+    provider: err.provider,
+    status: err.status,
+    message: `phase-3 rate-limit retries exhausted (${maxRetries} attempts) on ${entries}: ${err.message}; pass --resume to continue from the last completed entry once the provider quota recovers, and keep the server stopped until then`,
+    retryable: true,
+    cause: err,
+  });
 }
 
 // Phases 4-7 — extracted into cli/lib/swap.mjs (phases 4, 5, 6) and
