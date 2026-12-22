@@ -88,10 +88,33 @@ test('judgeFacts: batches, resumes (skips already-judged), survives a batch faul
     };
   };
   // alreadyJudged contains 'a' → must be skipped (not re-invoked)
-  const rows = await judgeFacts(facts, { invoke, batchSize: 1, alreadyJudged: new Set(['a']) });
+  const errors = [];
+  const onError = (err, ids) => errors.push([err.message, ids]);
+  const rows = await judgeFacts(facts, { invoke, batchSize: 1, alreadyJudged: new Set(['a']), onError });
   const by = Object.fromEntries(rows.map((r) => [r.mem0_id, r]));
   assert.equal(by.a, undefined, 'already-judged fact is not re-judged');
   assert.equal(by.b.category, 'unjudged', 'faulted batch → unjudged, not lost');
   assert.equal(by.c.category, 'dev');
   assert.ok(!calls.some((u) => u.includes("'a'")), 'no invoke for already-judged a');
+  assert.deepEqual(errors, [['rate limit', ['b']]], 'the fault is reported, with the facts it left out');
 });
+
+for (const [what, content, missed, says] of [
+  ['prose', 'Sure! '.repeat(50), ['a', 'b'], JSON.stringify('Sure! '.repeat(20))],
+  ['one fact left out', JSON.stringify({ results: [{ mem0_id: 'a', category: 'dev', reason: 'ok' }] }), ['b'], '{\\"results\\"'],
+  ['a category that does not exist', JSON.stringify({ results: [{ mem0_id: 'a', category: 'dev' }, { mem0_id: 'b', category: 'misc' }] }), ['b'], '{\\"results\\"'],
+  ['nothing', '', ['a', 'b'], 'was empty'],
+]) {
+  test(`judgeFacts: a reply of ${what} is reported, with the facts it gave no verdict and how it began`, async () => {
+    const errors = [];
+    const rows = await judgeFacts([{ mem0_id: 'a', text: 'x' }, { mem0_id: 'b', text: 'y' }], {
+      invoke: async () => ({ content }),
+      onError: (err, ids) => errors.push([err.message, ids]),
+    });
+    assert.deepEqual(rows.filter((r) => r.category === 'unjudged').map((r) => r.mem0_id), missed);
+    assert.equal(errors.length, 1);
+    assert.deepEqual(errors[0][1], missed);
+    assert.ok(errors[0][0].includes(says), errors[0][0]);
+    if (content.length > 120) assert.ok(!errors[0][0].includes(content), 'a long reply is cut short');
+  });
+}
