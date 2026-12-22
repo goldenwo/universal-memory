@@ -104,6 +104,19 @@ test('compose contract: the bundled qdrant sends no usage statistics', () => {
   assert.equal(compose?.services?.qdrant?.environment?.QDRANT__TELEMETRY_DISABLED, 'true');
 });
 
+test('compose contract: qdrant stays on the version line that can open every older store', () => {
+  // 1.18 and later open a store written by 1.13 (every install before this pin) as almost
+  // empty, report it healthy and log no error. Below 1.17.1 are CVE-2026-25628 and the
+  // snapshot path fix. docker-compose.yml has the measurements.
+  const image = compose?.services?.qdrant?.image;
+  const [, minor, patch] = /^qdrant\/qdrant:v1\.(\d+)\.(\d+)$/.exec(image) ?? [];
+  assert.equal(minor, '17', `${image}: moving off 1.17 loses the memories of installs that still hold 1.13 data`);
+  assert.ok(Number(patch) >= 1, `${image}: 1.17.0 does not have the snapshot path fix`);
+
+  const nightly = YAML.parse(fs.readFileSync(path.join(SERVER_DIR, '../.github/workflows/nightly.yml'), 'utf8'));
+  assert.equal(nightly.jobs['mq-quality-gate'].services.qdrant.image, image, 'nightly.yml must test the version we ship');
+});
+
 // The Ollama relay (profile ollama-relay): on a native Linux engine the container cannot
 // reach an Ollama that listens on the host's 127.0.0.1, its default there. One half shares
 // the host's network, the other sits on the compose network under the name Docker Desktop

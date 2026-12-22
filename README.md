@@ -377,6 +377,11 @@ Anything the shipped compose file cannot know — an alternate qdrant image for 
 
 universal-memory is in active 1.x development and may ship breaking changes between minor versions. Before updating a production install, review the GitHub release notes for the versions you are crossing, and pin a release tag rather than tracking `latest`. Your data is three host directories: the vault (`UM_VAULT_DIR`), the vector index (`server/data/qdrant`), and mem0's history plus the capture counters (`server/data/mem0-history`). Snapshot all three before crossing versions; the vault is plain markdown, so keeping it under git is enough. The counters/ledger SQLite file (`um-counters.db`) runs in WAL mode, so copy it with the server stopped (or via sqlite's `.backup`) — a mid-write file copy of the `.db` alone misses the `-wal` sibling.
 
+After v1.32.2 the compose file runs Qdrant 1.17.1 instead of 1.13.0, which closes a security hole (CVE-2026-25628). The first start converts `server/data/qdrant` by itself. Two things look like lost memories and give no error:
+
+- **Checking out v1.32.2 or older again** starts Qdrant 1.13.0, which shows the converted store as empty. Go back to the newer checkout, or restore your copy of `server/data/qdrant`. (`--upgrade` and its rollback change only the server image, so they do not cause this.)
+- **Setting your own Qdrant image to 1.18 or later** in `docker-compose.override.yml` on a store that 1.17 has never opened drops almost all of it. Start the stack on 1.17.1 once first.
+
 Published images: `ghcr.io/goldenwo/universal-memory-server` — semver tags (`X.Y.Z`, `X.Y`) and `latest` for stable releases.
 
 ---
