@@ -53,6 +53,13 @@ export function resolveApiKey(env) {
   return null;
 }
 
+// cli/ tools call this too: a checkout has its packages in server/node_modules, where an import
+// written in cli/ does not find them.
+export async function createOpenAiClient(apiKey) {
+  const { default: OpenAI } = await import('openai');
+  return new OpenAI({ apiKey });
+}
+
 export function validateKeyFormat(key) {
   return typeof key === 'string' && key.startsWith('sk-');
 }
@@ -200,8 +207,7 @@ export async function summarizerInvoke(prompt, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   let raw;
   try {
@@ -257,8 +263,7 @@ export async function contradictionJudgeInvoke(prompt, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   let raw;
   try {
@@ -317,8 +322,7 @@ export async function answerGradeInvoke(prompt, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   let raw;
   try {
@@ -347,14 +351,17 @@ export async function answerGradeInvoke(prompt, opts = {}) {
   };
 }
 
-export async function embed(text, opts = {}) {
-  const { client: providedClient, env = process.env, model = defaults.embeddingModel } = opts;
-  if (env.UM_TEST_MOCK_SDK === '1') {
-    return {
-      vector: new Array(embeddingDimOf(model)).fill(0),
-      usage: { tokensIn: 5, tokensOut: 0 },
-    };
-  }
+/**
+ * The most UM puts in one embeddings request. OpenAI allows 2,048 texts and 300,000 tokens
+ * (https://developers.openai.com/api/reference/resources/embeddings/methods/create, read
+ * 2026-12-17). These are lower on purpose: the smallest account may send 40,000 tokens a minute
+ * (docs/models/text-embedding-3-small there), and one request must fit in that. A token is at
+ * least one byte, in any language.
+ */
+export const embedBatch = { texts: 100, bytes: 40_000 };
+
+/** One embeddings request; `input` is a text or a list of texts. */
+async function requestEmbeddings(input, { client: providedClient, env = process.env, model }) {
   let client = providedClient;
   if (!client) {
     const apiKey = resolveApiKey(env);
@@ -367,12 +374,11 @@ export async function embed(text, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   let raw;
   try {
-    raw = await client.embeddings.create({ model, input: text });
+    raw = await client.embeddings.create({ model, input });
   } catch (cause) {
     const norm = normalizeError(cause);
     throw new ProviderError({
@@ -384,10 +390,37 @@ export async function embed(text, opts = {}) {
       cause: norm,
     });
   }
-  return {
-    vector: raw.data[0].embedding,
-    usage: { tokensIn: raw.usage?.prompt_tokens ?? 0, tokensOut: 0 },
-  };
+  return { data: raw.data, usage: { tokensIn: raw.usage?.prompt_tokens ?? 0, tokensOut: 0 } };
+}
+
+export async function embed(text, opts = {}) {
+  const { env = process.env, model = defaults.embeddingModel } = opts;
+  if (env.UM_TEST_MOCK_SDK === '1') {
+    return {
+      vector: new Array(embeddingDimOf(model)).fill(0),
+      usage: { tokensIn: 5, tokensOut: 0 },
+    };
+  }
+  const { data, usage } = await requestEmbeddings(text, { ...opts, model });
+  return { vector: data[0].embedding, usage };
+}
+
+/** The vectors of several texts, in the order of the texts, from one request (see embedBatch). */
+export async function embedMany(texts, opts = {}) {
+  const { env = process.env, model = defaults.embeddingModel } = opts;
+  if (env.UM_TEST_MOCK_SDK === '1') {
+    return {
+      vectors: texts.map(() => new Array(embeddingDimOf(model)).fill(0)),
+      usage: { tokensIn: 5 * texts.length, tokensOut: 0 },
+    };
+  }
+  const { data, usage } = await requestEmbeddings(texts, { ...opts, model });
+  // Placed by the index of each: OpenAI documents that, and no order for the list itself. The
+  // list is as long as the reply and takes a vector only at a whole number, so the caller's
+  // check for one vector per text refuses every reply but one that has each index from 0 once.
+  const vectors = new Array(data.length);
+  for (const { index, embedding } of data) if (Number.isInteger(index)) vectors[index] = embedding;
+  return { vectors, usage };
 }
 
 // Extraction policy prompt: shared across all four providers since the #181
@@ -426,8 +459,7 @@ export async function factsInvoke(text, opts = {}) {
         retryable: false,
       });
     }
-    const { default: OpenAI } = await import('openai');
-    client = new OpenAI({ apiKey });
+    client = await createOpenAiClient(apiKey);
   }
   // Deterministic by default (temperature 0), matching the two structured-output judges
   // (contradictionJudgeInvoke / answerGradeInvoke). Extraction is a single-shot structured

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as openai from '../../lib/provider/openai.mjs';
 import { PRICING } from '../../lib/pricing.mjs';
 import { FACTS_SYSTEM_PROMPT } from '../../lib/provider/facts-prompt.mjs';
+import { embedMany } from '../../lib/embed.mjs';
 
 test('exports providerName and supports table', () => {
   assert.equal(openai.providerName, 'openai');
@@ -180,6 +181,61 @@ test('embed wraps SDK 429 as PROVIDER_RATELIMIT, retryable:true', async () => {
       return true;
     },
   );
+});
+
+test('embedMany sends every text in one request and puts the vectors in the order of the texts', async () => {
+  const sent = [];
+  const fakeClient = {
+    embeddings: {
+      create: async (body) => {
+        sent.push(body);
+        // OpenAI documents an index for each vector, not the order they come in.
+        return { data: [{ index: 2, embedding: [3] }, { index: 0, embedding: [1] }, { index: 1, embedding: [2] }], usage: { prompt_tokens: 9 } };
+      },
+    },
+  };
+  const result = await openai.embedMany(['a', 'b', 'c'], { client: fakeClient, model: 'text-embedding-3-small' });
+  assert.deepEqual(sent, [{ model: 'text-embedding-3-small', input: ['a', 'b', 'c'] }]);
+  assert.deepEqual(result, { vectors: [[1], [2], [3]], usage: { tokensIn: 9, tokensOut: 0 } });
+});
+
+// Which vector is whose is known only when the reply has exactly one entry for each text.
+test('a reply with an index twice, a text left out or an entry too many is refused, whatever else it holds', async () => {
+  const replying = (indexes) => ({ embeddings: { create: async () => ({ data: indexes.map((index, i) => ({ index, embedding: [i + 1] })), usage: {} }) } });
+  for (const indexes of [[0, 1, 1], [0, 0, 1], [0, 1, 2], [0, 0], [1, 1], [0, 2], [0, -1], [0]]) {
+    await assert.rejects(
+      () => embedMany(['a', 'b'], { provider: 'openai', client: replying(indexes), model: 'text-embedding-3-small' }),
+      (err) => err.class === 'PROVIDER_UPSTREAM' && /2 texts/.test(err.message),
+      JSON.stringify(indexes),
+    );
+  }
+  const { vectors } = await embedMany(['a', 'b'], { provider: 'openai', client: replying([1, 0]), model: 'text-embedding-3-small' });
+  assert.deepEqual(vectors, [[2], [1]]);
+  // An index that is no place in a list at all. This one shortens the list to the number of texts.
+  const shortened = { embeddings: { create: async () => ({ data: [{ index: 'length', embedding: [] }, { index: 0, embedding: [1] }, { index: 1, embedding: [2] }], usage: {} }) } };
+  await assert.rejects(
+    () => embedMany(['a', 'b'], { provider: 'openai', client: shortened, model: 'text-embedding-3-small' }),
+    (err) => err.class === 'PROVIDER_UPSTREAM' && /2 texts/.test(err.message),
+  );
+  // And this one makes the list inherit a second vector.
+  const inherited = { embeddings: { create: async () => ({ data: [{ index: 0, embedding: [1] }, { index: '__proto__', embedding: [[9], [7]] }], usage: {} }) } };
+  await assert.rejects(
+    () => embedMany(['a', 'b'], { provider: 'openai', client: inherited, model: 'text-embedding-3-small' }),
+    (err) => err.class === 'PROVIDER_UPSTREAM' && /2 texts/.test(err.message),
+  );
+});
+
+test('embedMany wraps SDK errors as embed does, and needs a key', async () => {
+  const failing = (status) => ({ embeddings: { create: async () => { throw Object.assign(new Error('no'), { status }); } } });
+  for (const [status, expected] of [[429, 'PROVIDER_RATELIMIT'], [400, 'PROVIDER_CONFIG'], [502, 'PROVIDER_UPSTREAM']]) {
+    await assert.rejects(() => openai.embedMany(['a', 'b'], { client: failing(status) }), (err) => err.class === expected && err.status === status);
+  }
+  await assert.rejects(() => openai.embedMany(['a', 'b'], { env: {} }), (err) => err.class === 'PROVIDER_CONFIG');
+});
+
+test('a request stays within what OpenAI documents: 2,048 texts, and the 40,000 tokens a minute of its smallest account', () => {
+  assert.ok(openai.embedBatch.texts <= 2048);
+  assert.ok(openai.embedBatch.bytes <= 40_000, 'a token is at least one byte');
 });
 
 test('factsInvoke calls injected client and returns { facts: string[], usage }', async () => {

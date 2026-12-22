@@ -24,12 +24,15 @@ import { umAdd } from '../../server/lib/add.mjs';
 import { writeStamp } from '../../server/lib/embedding-stamp.mjs';
 import { parseFrontmatter } from '../../server/lib/frontmatter.mjs';
 import { indexRecord } from '../../server/lib/index-record.mjs';
-import { startOllama, startQdrant, vectorFor } from './helpers/backends.mjs';
+import { startOllama, startOpenAI, startQdrant, vectorFor } from './helpers/backends.mjs';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(REPO, 'cli', 'reindex.mjs');
 const MODELS = { 'nomic-embed-text': 768, 'all-minilm': 384, 'mxbai-embed-large': 1024 };
 const USER = 'op';
+// A provider that takes several texts in one request; Ollama gets one at a time.
+const OPENAI_MODEL = 'text-embedding-3-small';
+const SIZES = { ...MODELS, [OPENAI_MODEL]: 1536 };
 // The provider key in every environment the CLI gets: it must never reach Qdrant or the checkpoint.
 const KEY = 'your-api-key-must-not-be-stored';
 const DOCS = {
@@ -43,6 +46,7 @@ const DAMAGED_STAMP = { memory: { config: { embedder: { config: { apiKey: KEY } 
 const LATER = '11111111-1111-4111-8111-111111111111'; // the id of a point written during a test
 
 let ollama;
+let openai;
 let qdrant;
 const names = [];
 let closedPort; // where the server of these installs would be, if it ran
@@ -50,6 +54,7 @@ before(async () => {
   closedPort = await freePort();
   process.env.MEM0_HISTORY_DB_PATH = path.join(tempDir('um-reindex-counters-'), 'history.db');
   ollama = await startOllama(MODELS);
+  openai = await startOpenAI(SIZES);
   qdrant = await startQdrant();
 });
 after(async () => {
@@ -57,6 +62,7 @@ after(async () => {
     if (names.some((n) => name.startsWith(n))) await qdrant.call('DELETE', `/collections/${name}`);
   }
   await ollama.close();
+  await openai.close();
   await qdrant.close();
 });
 
@@ -128,6 +134,7 @@ async function reindex(inst, { model = 'all-minilm', flags = [], env = {} } = {}
     cwd: inst.vaultDir,
     env: { ...envOf(inst, model), ...env },
   });
+  openai.client = child.pid;
   let out = '';
   child.stdout.on('data', (d) => { out += d; });
   child.stderr.on('data', (d) => { out += d; });
@@ -136,20 +143,20 @@ async function reindex(inst, { model = 'all-minilm', flags = [], env = {} } = {}
 }
 
 /** The rebuilt collection is live under the public name and holds every entry once. */
-async function assertMigrated(inst, { model = 'all-minilm', facts = FACTS } = {}) {
+async function assertMigrated(inst, { provider = 'ollama', model = 'all-minilm', facts = FACTS } = {}) {
   const target = await aliasTarget(inst.name);
   assert.ok(target, 'the public name is an alias now');
   assert.equal(await aliasTarget(`${inst.name}_set_aside`), undefined, 'the mark on the copy is gone');
-  assert.equal(await sizeOf(inst.name), MODELS[model]);
+  assert.equal(await sizeOf(inst.name), SIZES[model]);
   const now = await points(inst.name);
-  assert.deepEqual(stampsIn(now), [{ provider: 'ollama', model, dim: MODELS[model] }], 'one stamp, holding the model and nothing else');
+  assert.deepEqual(stampsIn(now), [{ provider, model, dim: SIZES[model] }], 'one stamp, holding the model and nothing else');
   const entries = entriesIn(now);
   assert.deepEqual(entries.map((p) => p.payload.id).filter(Boolean).sort(), Object.keys(DOCS).sort(), 'each doc once');
   assert.equal(entries.length, Object.keys(DOCS).length + facts.length);
   for (const fact of inst.before.filter((p) => facts.includes(p.payload.data))) {
     const rebuilt = entries.find((p) => p.id === fact.id);
     assert.deepEqual(rebuilt?.payload, fact.payload, 'a fact keeps its id and everything stored with it');
-    assert.equal(rebuilt.vector.length, MODELS[model]);
+    assert.equal(rebuilt.vector.length, SIZES[model]);
   }
   return target;
 }
@@ -943,6 +950,106 @@ for (const written of [0, 2]) test(`a run that stopped with ${written} entries w
   assert.equal((await points(state.target_collection)).length, written, 'left as it was');
   assert.ok(out.includes(state.target_collection), 'and named');
 });
+
+// ---------- a provider that takes several texts in one request ----------
+
+const MANY = Array.from({ length: 230 }, (_, i) => `Item ${i} is on shelf ${i * 7 + 1000}.`);
+const onOpenAI = () => ({ model: OPENAI_MODEL, env: { UM_EMBEDDING_PROVIDER: 'openai', OPENAI_API_KEY: KEY, OPENAI_BASE_URL: openai.url } });
+const toTarget = (method, url) => method === 'PUT' && /_[0-9a-f]{8}_\d{17}\/points/.test(url);
+/** Qdrant normalises what it stores: the same direction is the same vector. */
+const sameDirection = (a, b) => {
+  const dot = (x, y) => x.reduce((n, v, i) => n + v * y[i], 0);
+  return dot(a, b) / Math.sqrt(dot(a, a) * dot(b, b)) > 0.999999;
+};
+
+test('a hosted provider gets many entries in one request, Qdrant in one write, and every entry gets its own vector', async () => {
+  const inst = await install({ facts: MANY });
+  const writes = [];
+  qdrant.intercept = async (method, url, body) => {
+    if (toTarget(method, url)) writes.push(JSON.parse(body).points.length);
+    return undefined;
+  };
+  openai.requests.length = 0;
+  const { code, out } = await reindex(inst, onOpenAI());
+  assert.equal(code, 0, out);
+  await assertMigrated(inst, { provider: 'openai', model: OPENAI_MODEL, facts: MANY });
+  assert.deepEqual(openai.requests.map((r) => r.length), [100, 100, 32, 1], '232 entries, then the stamp');
+  assert.deepEqual(writes, [100, 100, 32, 1]);
+  for (const p of entriesIn(await points(inst.name))) {
+    assert.ok(sameDirection(p.vector, vectorFor(p.payload.data, SIZES[OPENAI_MODEL])), p.payload.data);
+  }
+});
+
+test('a run that fails between two batches continues with --resume, and nothing is embedded twice', async () => {
+  const inst = await install({ facts: MANY });
+  let puts = 0;
+  failOnce((method, url) => toTarget(method, url) && (puts += 1) === 2);
+  const { code, out } = await reindex(inst, onOpenAI());
+  assert.equal(code, 1, out);
+  assert.equal(JSON.parse(await readFile(inst.checkpoint, 'utf8')).processed_ids.length, 100, 'the first batch is recorded, whole');
+  assertSamePoints(await points(inst.name), inst.before, 'the live collection is untouched');
+
+  openai.requests.length = 0;
+  const resumed = await reindex(inst, { ...onOpenAI(), flags: ['--resume'] });
+  assert.equal(resumed.code, 0, resumed.out);
+  assert.deepEqual(openai.requests.map((r) => r.length), [100, 32, 1]);
+  await assertMigrated(inst, { provider: 'openai', model: OPENAI_MODEL, facts: MANY });
+});
+
+// With the real SDK: the status of its error decides that the request is narrowed down.
+test('a doc that the provider refuses is named with what the provider said, the entry before it is kept, and --resume finishes once the doc is changed', async (t) => {
+  const inst = await install();
+  openai.refuse = (texts) => texts.some((text) => text.includes('moon pulls'));
+  t.after(() => { openai.refuse = null; });
+  const { code, out } = await reindex(inst, onOpenAI());
+  assert.equal(code, 1, out);
+  assert.match(out, /refused a request that held only entry "authored\/ocean-tides\.md" \(status 400\): .*this input is too long/);
+  const state = JSON.parse(await readFile(inst.checkpoint, 'utf8'));
+  assert.deepEqual(state.processed_ids, ['authored/bread-oven.md'], 'what came before it is written and recorded');
+  assert.deepEqual(entriesIn(await points(state.target_collection)).map((p) => p.payload.id), ['bread-oven']);
+  assertSamePoints(await points(inst.name), inst.before, 'the live collection is untouched');
+
+  const file = path.join(inst.vaultDir, 'authored', 'ocean-tides.md');
+  await writeFile(file, (await readFile(file, 'utf8')).replace('The moon pulls the sea.', 'The sea follows the moon.'));
+  const resumed = await reindex(inst, { ...onOpenAI(), flags: ['--resume'] });
+  assert.equal(resumed.code, 0, resumed.out);
+  await assertMigrated(inst, { provider: 'openai', model: OPENAI_MODEL });
+});
+
+test('Ctrl-C while the only batch is embedded stops the run before the swap, and --resume finishes it', { skip: process.platform === 'win32' && 'no SIGINT for a child process there' }, async (t) => {
+  const inst = await install();
+  let signalled = false;
+  openai.before = (pid) => { openai.before = null; signalled = true; process.kill(pid, 'SIGINT'); };
+  t.after(() => { openai.before = null; });
+  const { code, out } = await reindex(inst, onOpenAI());
+  assert.ok(signalled, `the run got as far as the provider\n${out}`);
+  assert.equal(code, 0, out);
+  assert.match(out, /cancelled by SIGINT after 4 entries/);
+  assert.equal(await aliasTarget(inst.name), undefined);
+  assertSamePoints(await points(inst.name), inst.before, 'the original is untouched');
+
+  const resumed = await reindex(inst, { ...onOpenAI(), flags: ['--resume'] });
+  assert.equal(resumed.code, 0, resumed.out);
+  await assertMigrated(inst, { provider: 'openai', model: OPENAI_MODEL });
+});
+
+for (const [name, options] of [['one at a time', () => ({})], ['in batches', onOpenAI]]) {
+  test(`docs that a killed run had written and not recorded are not doubled by --resume (${name})`, async () => {
+    const inst = await install({ facts: MANY.slice(0, 120) });
+    let puts = 0;
+    failOnce((method, url) => toTarget(method, url) && (puts += 1) === (name === 'in batches' ? 2 : 110));
+    assert.equal((await reindex(inst, options())).code, 1);
+    const state = JSON.parse(await readFile(inst.checkpoint, 'utf8'));
+    assert.ok((await points(state.target_collection)).length >= 100, 'both docs and more are written');
+    // Killed, it would not have recorded the last of them.
+    await writeFile(inst.checkpoint, JSON.stringify({ ...state, processed_ids: state.processed_ids.slice(0, 1) }));
+
+    const { code, out } = await reindex(inst, { ...options(), flags: ['--resume'] });
+    assert.equal(code, 0, out);
+    const { model = 'all-minilm', env } = options();
+    await assertMigrated(inst, { provider: env?.UM_EMBEDDING_PROVIDER, model, facts: MANY.slice(0, 120) });
+  });
+}
 
 test('a fact with a number for an id is rebuilt like any other, 0 included', async () => {
   const inst = await install();

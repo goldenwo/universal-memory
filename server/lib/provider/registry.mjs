@@ -5,6 +5,11 @@
  *   providerName  {string}   — matches the key in this registry
  *   supports      {object}   — capability flags (e.g. { embeddings: true, chat: true })
  *   normalizeError {fn}      — wraps native error into ProviderError (see errors.mjs)
+ * and, only together, for a provider that takes several texts in one embeddings request:
+ *   embedBatch    {object}   — the most one such request may hold, { texts, bytes }: a number
+ *                              of texts, and of UTF-8 bytes over all of them
+ *   embedMany     {fn}       — (texts, opts) → { vectors, usage }, vectors[i] for texts[i]
+ * A provider without the two gets one text in a request (embedBatchOf in ../embed.mjs).
  *
  * `supports.embeddings` controls which providers the embedding pipeline selects.
  * Only providers that export `supports: { embeddings: true }` are returned by

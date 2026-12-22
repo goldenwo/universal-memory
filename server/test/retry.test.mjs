@@ -44,24 +44,53 @@ test('withRetry does NOT retry non-retryable errors', async () => {
   assert.equal(err.code, 'UPSTREAM_FAILURE');
 });
 
-test('withRetry timing: backoff is 100/200/400 ms + 0-50 ms jitter (§4.2.2)', async () => {
-  const ts = [];
-  let n = 0;
-  await withRetry(async () => {
-    ts.push(Date.now());
-    if (++n < 4) throw Object.assign(new Error('t'), { retryable: true });
+// The three waits are read where withRetry asks the timer for them, and the test fires each
+// timer itself. A clock cannot check them: Date.now() reads a 100 ms timer as 99 ms often enough
+// (7 of 60 runs with the jitter at 0, node:22-bookworm) that the old ">= 100 ms" check failed on
+// CI whenever the jitter came out 0 too, and it needed 50 ms of slack on the upper bound.
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+// `random` pins Math.random for the run; undefined leaves the real one in place.
+async function waitsAsked(t, random) {
+  const held = [];
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { held.push({ fn, ms }); });
+  if (random !== undefined) t.mock.method(Math, 'random', () => random);
+  let attempts = 0;
+  const done = withRetry(async () => {
+    if (++attempts < 4) throw Object.assign(new Error('t'), { retryable: true });
     return 'ok';
-  }, { maxRetries: 3 }).catch(() => {});
-  // ts[0] = first attempt; ts[1] - ts[0] = first delay (100 + 0..50)
-  const d0 = ts[1] - ts[0];
-  const d1 = ts[2] - ts[1];
-  const d2 = ts[3] - ts[2];
-  // Lower bound: base only. Upper bound: base + jitter (50ms) + scheduler slop.
-  // Windows setTimeout granularity is ~15.6 ms; allow +50 ms scheduler slop on top
-  // of the 50 ms jitter ceiling to avoid flakes on slow CI hosts.
-  assert.ok(d0 >= 100 && d0 <= 200, `delay 0: ${d0}ms (want 100-200)`);
-  assert.ok(d1 >= 200 && d1 <= 300, `delay 1: ${d1}ms (want 200-300)`);
-  assert.ok(d2 >= 400 && d2 <= 500, `delay 2: ${d2}ms (want 400-500)`);
+  }, { maxRetries: 3 });
+  const asked = [];
+  for (let i = 1; i <= 3; i++) {
+    await turn();
+    assert.equal(held.length, 1, `after attempt ${i}: one timer asked for`);
+    assert.equal(attempts, i, `attempt ${i + 1} does not start before its timer fires`);
+    const { fn, ms } = held.pop();
+    asked.push(ms);
+    fn();
+  }
+  assert.equal(await done, 'ok');
+  assert.equal(attempts, 4);
+  assert.equal(held.length, 0, 'no wait after the attempt that succeeds');
+  return asked;
+}
+
+test('withRetry timing: backoff is 100/200/400 ms + 0-50 ms jitter (§4.2.2)', async (t) => {
+  await t.test('jitter at its lowest: 100/200/400 ms exactly', async (st) => {
+    assert.deepEqual(await waitsAsked(st, 0), [100, 200, 400]);
+  });
+  await t.test('jitter at its highest: 150/250/450 ms exactly', async (st) => {
+    assert.deepEqual(await waitsAsked(st, 1 - Number.EPSILON), [150, 250, 450]);
+  });
+  await t.test('real jitter: every wait is within 50 ms above its base', async (st) => {
+    for (let run = 0; run < 50; run++) {
+      const asked = await waitsAsked(st, undefined);
+      st.mock.restoreAll();
+      [100, 200, 400].forEach((base, i) => {
+        assert.ok(asked[i] >= base && asked[i] <= base + 50, `wait ${i}: ${asked[i]} ms (want ${base}-${base + 50})`);
+      });
+    }
+  });
 });
 
 test('withRetry respects UM_UPSTREAM_RETRY_MAX env override', async () => {

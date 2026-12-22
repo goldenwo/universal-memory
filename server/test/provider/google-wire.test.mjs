@@ -59,6 +59,25 @@ test('embed sends batchEmbedContents to the v1beta endpoint', async (t) => {
   assert.deepEqual(geminiUrls(), [`${HOST}/v1beta/models/${google.defaults.embeddingModel}:batchEmbedContents`]);
 });
 
+// gemini-embedding-2 makes ONE vector out of several inputs unless each is a content of its own.
+test('embedMany sends one batchEmbedContents with a request of its own for each text', async (t) => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url: String(url), body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ embeddings: [{ values: [1] }, { values: [2] }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  const { vectors } = await google.embedMany(['first', 'second'], { env });
+  assert.deepEqual(vectors, [[1], [2]]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `${HOST}/v1beta/models/${google.defaults.embeddingModel}:batchEmbedContents`);
+  assert.deepEqual(calls[0].body.requests.map((r) => r.content.parts), [[{ text: 'first' }], [{ text: 'second' }]]);
+  assert.ok(calls[0].body.requests.every((r) => r.model === `models/${google.defaults.embeddingModel}`));
+});
+
+test('a request holds at most the 100 texts Google documents for the method before this one', () => {
+  assert.ok(google.embedBatch.texts <= 100);
+});
+
 test("mem0's Google embedder, built from embedderConfig, uses the v1beta endpoint too", async (t) => {
   const { Memory } = await import('../../lib/mem0.mjs');
   const geminiUrls = stubFetch(t);

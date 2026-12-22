@@ -135,6 +135,11 @@ export async function summarizerInvoke(prompt, { fetch = globalThis.fetch, host 
   };
 }
 
+// No embedMany(): a reindex sends Ollama one text at a time. Ollama documents no limit for a list
+// of texts (/api/embed), but the time goes into its model, not into the requests: a whole reindex
+// of 1,100 entries took 37 s this way and 28 s in batches (0.40.22, nomic-embed-text on a CPU,
+// measured 2026-12-17). /api/embed also cuts a text that is too long, unless told not to, where
+// this endpoint refuses it.
 export async function embed(text, { fetch = globalThis.fetch, host = process.env.OLLAMA_HOST || 'http://localhost:11434', model = defaults.embeddingModel } = {}) {
   if (process.env.UM_TEST_MOCK_SDK === '1') {
     return { vector: new Array(defaults.embeddingDim).fill(0), usage: { tokensIn: 0, tokensOut: 0 } };

@@ -27,6 +27,11 @@ test('serialize/parse round-trips with a schema_version header', () => {
   assert.deepEqual(back, rows);
 });
 
+test('parseManifest reads a manifest an editor saved with a byte-order mark', () => {
+  const rows = [ok(), ok({ mem0_id: 'b', keep: false, category: 'junk' })];
+  assert.deepEqual(parseManifest(String.fromCharCode(0xFEFF) + serializeManifest(rows)).rows, rows);
+});
+
 test('parseManifest rejects an unrecognized schema_version', () => {
   const text = `{"schema_version":999}\n{"mem0_id":"a"}\n`;
   assert.throws(() => parseManifest(text), /schema_version/);
@@ -70,6 +75,18 @@ test('GUARD: import metadata keys never collide with the reserved-field set', ()
   for (const k of IMPORT_METADATA_KEYS) {
     assert.ok(!reserved.has(k), `import key ${k} must not be reserved (would break future re-imports)`);
   }
+});
+
+test('renderReviewMd lists an unjudged fact the operator decided under that decision only', () => {
+  const unjudged = { text: 't', category: 'unjudged', keep: false, reason: 'r', decided_by: 'judge' };
+  const md = renderReviewMd([
+    { ...unjudged, mem0_id: 'open' },
+    { ...unjudged, mem0_id: 'kept', keep: true },
+    { ...unjudged, mem0_id: 'dropped', decided_by: 'user' },
+  ]);
+  assert.match(md, /kept 1 \/ dropped 1 \/ unjudged 1/);
+  assert.match(md, /## KEEP[^#]*###[^#]*`kept`[^#]*## DROP[^#]*###[^#]*`dropped`[^#]*## UNJUDGED[^#]*###[^#]*`open`/);
+  assert.equal(md.match(/`(open|kept|dropped)`/g).length, 3, 'each fact once');
 });
 
 test('countKeepers + renderReviewMd', () => {
