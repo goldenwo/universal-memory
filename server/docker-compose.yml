@@ -27,6 +27,11 @@ services:
       # Qdrant reports usage statistics to its makers by default; the README
       # promises no telemetry. Pinned by test/compose-contract.test.mjs.
       QDRANT__TELEMETRY_DISABLED: "true"
+      # By default Qdrant lets every website read its answers, so a page open in a
+      # browser on this machine could read all memories. This stops the reading only:
+      # a page can still send writes it gets no answer to (a POST as text/plain, a
+      # form upload), and those are carried out.
+      QDRANT__SERVICE__ENABLE_CORS: "false"
     volumes:
       - ./data/qdrant:/qdrant/storage
     # Loopback-only host port so:

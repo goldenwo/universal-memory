@@ -104,6 +104,11 @@ test('compose contract: the bundled qdrant sends no usage statistics', () => {
   assert.equal(compose?.services?.qdrant?.environment?.QDRANT__TELEMETRY_DISABLED, 'true');
 });
 
+test('compose contract: the bundled qdrant does not let other websites read memories', () => {
+  // Qdrant's default sends the allow header to any origin, and the store has no password.
+  assert.equal(compose?.services?.qdrant?.environment?.QDRANT__SERVICE__ENABLE_CORS, 'false');
+});
+
 test('compose contract: qdrant stays on the version line that converts older stores', () => {
   // 1.18 and later open a store written by 1.13 (every install before this pin) as almost
   // empty, report it healthy and log no error. Below 1.17.1 are CVE-2026-25628 and the
