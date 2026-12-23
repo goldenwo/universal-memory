@@ -89,6 +89,7 @@ In `.env`, also set:
 - `UM_AUTH_TOKEN` to a long random string (`openssl rand -hex 32`), and save the same value to `~/.um/auth-token`. Requests to `/api` and `/mcp` need it.
 - `UM_MCP_WRITE_ENABLED=true` and `UM_MOUNT_MODE=rw`, to accept captures. Both default to off.
 - `UM_CONTAINER_USER=<uid>:<gid>`, your own user (`id -u` and `id -g`), on Linux when your uid isn't 1000. The container must be able to write your vault.
+- `QDRANT__SERVICE__API_KEY` to another long random string: [Qdrant's password](#crossing-v1322-qdrant-gets-a-password). Only with a server newer than v1.32.2, because older ones do not start with it.
 
 Verify it started:
 
@@ -394,6 +395,20 @@ The first start usually takes seconds, on a slow disk minutes, and needs about 2
   ```
 - **Never start v1.32.2 or an older checkout on a converted store.** Its Qdrant shows the store as empty, without an error, and writes over your memories, from the server's own start onwards. If it happened, stop the stack at once and start the newer checkout again: it shows every memory that was not overwritten. Use your copy only if too much is gone, and move the damaged folder aside first, because it holds everything saved since the copy. `--upgrade <older version>` from the newer checkout and the automatic rollback are safe: they change only the server.
 - **Your own Qdrant image in `docker-compose.override.yml` stays as it is.** Below 1.16.0 it still has the security hole. Do not set it to 1.18 or later before 1.17.1 has opened the store once: those versions show almost none of the old memories, and going back to 1.17.1 does not bring back all of them.
+
+### Crossing v1.32.2: Qdrant gets a password
+
+Qdrant had none, so a web page open on the machine that runs the server could get at the memories through its port. `--upgrade` and `install.sh` now make a password and put it in `server/.env` as `QDRANT__SERVICE__API_KEY`, for Qdrant and the server alike.
+
+- **If you upgraded to a version you named** (`--upgrade <version>`), also put `UM_VERSION=<version>` in `server/.env` and run `--upgrade` again. Until then a plain `docker compose up -d` may start an older version, so no password is made.
+- **If you drive compose yourself**, add it once `docker compose up -d` starts a server newer than 1.32.2. In `server/`:
+
+  ```bash
+  printf '\nQDRANT__SERVICE__API_KEY=%s\n' "$(openssl rand -hex 32)" >> .env
+  docker compose up -d
+  ```
+- **v1.32.2 and older cannot use a password and do not start with one.** Before you go back to one, delete the line from `.env`. `--upgrade <older version>` stops and tells you when that is needed.
+- **Your own tools that talk to Qdrant directly** now have to send it, as the header `api-key`.
 
 ---
 

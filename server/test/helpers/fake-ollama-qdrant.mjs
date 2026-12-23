@@ -31,9 +31,10 @@ export function fakeOllama({ models, pulled = Object.keys(models) }) {
 
 /**
  * The part of Qdrant a boot and a rebuild use. Like the real one, it answers 404 for a collection
- * that does not exist yet and refuses a vector of the wrong size. `createMs` delays creation.
+ * that does not exist yet and refuses a vector of the wrong size. `createMs` delays creation; with
+ * a `password`, useFakeNetwork answers 401 to every request that does not carry it.
  */
-export function fakeQdrant({ createMs = 0 } = {}) {
+export function fakeQdrant({ createMs = 0, password } = {}) {
   const collections = new Map();
   const aliases = new Map();
   const meets = (point) => (c) => point.payload[c.key] === c.match.value;
@@ -84,13 +85,14 @@ export function fakeQdrant({ createMs = 0 } = {}) {
     if (op === 'points/count') return ok({ count: matching(held, body.filter).length });
     return fail(500, `unexpected ${method} ${pathname}`);
   };
-  return { collections, handle };
+  return { collections, handle, password };
 }
 
 /**
  * Points fetch and process.env at the fakes until the returned function is called. `env` is laid
  * over Ollama-everywhere defaults; an `undefined` value unsets the variable. `hosts` adds more
- * answers, as { origin: (pathname, body) => Response }. `requests` collects every URL asked for.
+ * answers, as { origin: (pathname, body) => Response }. `requests` collects every URL asked for,
+ * `passwords` the one sent with each request to Qdrant (null for none).
  * Any other host fails the way an unreachable one does.
  *
  * Not enough for openai embeddings: mem0 bundles its own OpenAI client, which uses node-fetch, so
@@ -106,6 +108,7 @@ export function useFakeNetwork(t, { ollama, qdrant, hosts = {}, env: overrides =
     QDRANT_HOST: 'qdrant.test',
     QDRANT_PORT: '6333',
     QDRANT_COLLECTION: 'memories',
+    QDRANT__SERVICE__API_KEY: undefined,
     MEM0_HISTORY_DB_PATH: join(tempDir('um-fake-network-'), 'history.db'),
     UM_TEST_MOCK_SDK: undefined,
     ...overrides,
@@ -119,6 +122,7 @@ export function useFakeNetwork(t, { ollama, qdrant, hosts = {}, env: overrides =
   };
   put(env);
   const requests = [];
+  const passwords = [];
   const fetchMock = t.mock.method(globalThis, 'fetch', async (input, init) => {
     const req = new Request(input, init);
     const url = new URL(req.url);
@@ -126,12 +130,20 @@ export function useFakeNetwork(t, { ollama, qdrant, hosts = {}, env: overrides =
     const text = await req.text();
     const body = text ? JSON.parse(text) : undefined;
     if (url.origin === OLLAMA) return ollama(url.pathname, body);
-    if (url.origin === QDRANT) return qdrant.handle(req.method, url.pathname, body);
+    if (url.origin === QDRANT) {
+      const sent = req.headers.get('api-key');
+      passwords.push(sent);
+      if (qdrant.password && sent !== qdrant.password) {
+        return new Response('Must provide an API key or an Authorization bearer token', { status: 401, statusText: 'Unauthorized' });
+      }
+      return qdrant.handle(req.method, url.pathname, body);
+    }
     if (hosts[url.origin]) return hosts[url.origin](url.pathname, body);
     throw new TypeError(`fetch failed: ${url.origin} is not part of this test`);
   });
   return {
     requests,
+    passwords,
     restore: () => {
       fetchMock.mock.restore();
       put(before);

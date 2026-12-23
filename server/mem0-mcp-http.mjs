@@ -104,6 +104,7 @@ import { umAdd } from './lib/add.mjs';
 import { noteTemporalQuery, noteRecallSearch, noteQueryShape } from './lib/recall-telemetry.mjs';
 import { classifyQueryShape } from './lib/query-shape.mjs';
 import { getRealClient } from './lib/qdrant-client-resolver.mjs';
+import { qdrantStoreConfig } from './lib/qdrant-connection.mjs';
 import { bounceTopHit } from './lib/bouncer.mjs';
 import { isWriteEnabled } from './lib/write-enabled.mjs';
 // FULL_SCAN_LIMIT: owned by lib/mem0-read.mjs since #231 round-2 (re-exported
@@ -456,11 +457,7 @@ export async function initMemory() {
 		embedder: getEmbedderConfig(process.env),
 		vectorStore: {
 			provider: 'qdrant',
-			config: {
-				host: process.env.QDRANT_HOST || 'localhost',
-				port: checkedKnob('QDRANT_PORT'),
-				collectionName: process.env.QDRANT_COLLECTION || 'memories',
-			},
+			config: await qdrantStoreConfig(process.env, process.env.QDRANT_COLLECTION || 'memories'),
 		},
 		llm: getFactsLlmConfig(process.env),
 		// mem0's default history DB is "memory.db" relative to CWD. In the container
@@ -514,11 +511,8 @@ export async function initMemory() {
 	// Idempotent on 409 conflict, WARN-not-throw on other errors so boot still
 	// completes even if index creation fails (filtered queries degrade to full-scan).
 	try {
-		const { QdrantClient } = await import("@qdrant/js-client-rest");
-		const { host, port } = memory.config.vectorStore.config;
 		const collectionName = memory.config.vectorStore.config.collectionName;
-		const qdrantClient = new QdrantClient({ host, port });
-		await ensurePayloadIndexes(qdrantClient, collectionName, { logger: getLogger() });
+		await ensurePayloadIndexes(await getRealClient(memory), collectionName, { logger: getLogger() });
 	} catch (err) {
 		safeLog(() => getLogger().warn(
 			{ event: "collection_init.failed", errorMessage: err?.message },

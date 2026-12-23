@@ -255,6 +255,9 @@ export function validateProviderSlots(env) {
  */
 export function validateBootEnv(env) {
   if (!env.MEM0_USER_ID) throw new Error('MEM0_USER_ID is required');
+  if (env.QDRANT__SERVICE__API_KEY?.trim() === '') {
+    throw new Error('QDRANT__SERVICE__API_KEY is set but empty, and Qdrant then refuses everyone, this server too. Give it a value or delete the line.');
+  }
   validateNumericKnobs(env);
   validateProviderSupport(env);
   validateModelExists(env);

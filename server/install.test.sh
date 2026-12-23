@@ -1026,6 +1026,9 @@ fi
 #   FAKE_READ_STDIN    1 ⇒ every call reads its stdin, as compose's prompts do
 #   FAKE_UP_RC         non-zero ⇒ every `compose up -d` fails
 #   FAKE_UP_SLEEP      seconds every `compose up -d` takes
+#   FAKE_SIGNS_IN      1 ⇒ the target image can sign in to Qdrant with a password
+#   FAKE_UP_KEYS       file to append the Qdrant password each `compose up -d` would use to:
+#                      "<the shell's, or unset> <the one in .env, or none>"
 #   FAKE_QDRANT_MISSING  1 ⇒ the qdrant image is not on this machine yet
 #   FAKE_QDRANT_PULL_RC  non-zero ⇒ `compose pull qdrant` fails
 make_fake_docker_upgrade() {
@@ -1043,6 +1046,11 @@ case "$args" in
   *"compose version"*) echo "Docker Compose version v2.27.0"; exit 0 ;;
   info|*" info"*)      echo "{}"; exit 0 ;;
 esac
+_env="${args#*-f }"; _env="${_env%%docker-compose.yml*}.env"
+if [[ "$args" == *" up -d"* ]] && [ -n "${FAKE_UP_KEYS:-}" ]; then
+  _in_file=$(sed -n 's/^QDRANT__SERVICE__API_KEY=//p' "$_env")
+  echo "${QDRANT__SERVICE__API_KEY-unset} ${_in_file:-none}" >> "$FAKE_UP_KEYS"
+fi
 if [[ "$args" == *" up -d"* ]] && [ -n "${FAKE_UP_SLEEP:-}" ]; then sleep "$FAKE_UP_SLEEP"; fi
 if [[ "$args" == *" up -d"* ]] && [ "${FAKE_UP_RC:-0}" != "0" ]; then
   echo "Error response from daemon: driver failed programming external connectivity" >&2
@@ -1058,6 +1066,7 @@ if [[ "$args" == compose*" run "*"memory-server"* ]]; then
   if [ "${FAKE_ENVCHECK_RC:-0}" = "1" ]; then
     echo '[check-env] FATAL: UM_RATE_LIMIT_BURST must be a whole number >= 1 (default 10), got "10.5"' >&2
   fi
+  if [ "${FAKE_SIGNS_IN:-0}" = "1" ]; then echo '[check-env] signs in to Qdrant with QDRANT__SERVICE__API_KEY'; fi
   exit "${FAKE_ENVCHECK_RC:-0}"
 fi
 # Pre-flight: `docker run --rm --entrypoint node <image> ...`
@@ -1085,7 +1094,9 @@ if [[ "$args" == *"config"* ]]; then
   if [ -n "${UM_IMAGE:-}" ]; then
     echo "    image: $UM_IMAGE"
   else
-    echo "    image: ghcr.io/goldenwo/universal-memory-server:${UM_VERSION:-latest}"
+    # Like compose, take it from .env when the shell has none.
+    _ver="${UM_VERSION:-$(sed -n 's/^UM_VERSION=//p' "$_env" 2>/dev/null)}"
+    echo "    image: ghcr.io/goldenwo/universal-memory-server:${_ver:-latest}"
   fi
   echo "    restart: unless-stopped"
   exit 0
@@ -2195,7 +2206,7 @@ TQ1_OUT=$(run_install "$TQ1/bin" "$TQ1_SH" \
   HOME="$TQ1/home") || TQ1_EXIT=$?
 assert_exit_zero "TQ1: install still exits 0 (warn, never fail)" "$TQ1_EXIT"
 assert_contains "TQ1: names the value and the exposure" "$TQ1_OUT" "UM_QDRANT_PORT=0.0.0.0:6336 publishes Qdrant on every interface"
-assert_contains "TQ1: says the store has no auth of its own" "$TQ1_OUT" "no authentication of its own"
+assert_contains "TQ1: says the bearer token does not cover the store" "$TQ1_OUT" "bearer token does NOT protect the store"
 assert_contains "TQ1: shows the loopback shape to use" "$TQ1_OUT" "127.0.0.1:"
 
 echo ""
@@ -3246,6 +3257,155 @@ printf '#!/usr/bin/env bash\nexit 1\n' > "$T/repo/installer/install-cli.sh"
 TQ_OUT=$(env -i PATH="$T/bin:/usr/bin:/bin" _UM_REPO_ROOT="$T/repo" HOME="$T/home" FAKE_DOCKER_LOG="$T/docker.log" \
   _UM_HEALTH_POLL_ATTEMPTS=1 MEM0_MCP_PORT=6335 bash "$TQ_SH" --upgrade 2>&1) || true
 _tq_paste "CLI refresh" "Re-run it yourself:" "bash " "$TQ_OUT" "$T/repo/installer/install-cli.sh"
+
+# ─── TK: Qdrant's password (QDRANT__SERVICE__API_KEY in .env) ────────────────
+# Without one, a web page open on the same machine can delete or overwrite memories
+# through Qdrant's port. A server image up to 1.32.2 cannot send one and would not
+# start. So .env gets it only when the image a plain start runs says it can, only
+# once that server is healthy, and nothing ever takes it out.
+echo ""
+echo "=== TK: the Qdrant password is made for an image that can use it, once that one is healthy ==="
+# _tk_setup <dir>: an --upgrade tree whose .env ends without a newline; TK_SH is its install.sh.
+_tk_setup() {
+  mkdir -p "$1/server"
+  make_fakebin "$1/bin" 200
+  make_fake_docker_upgrade "$1/bin"
+  TK_SH=$(make_isolated_server "$1/server")
+  printf '# mine\nMEM0_USER_ID=u\nUM_AUTH_TOKEN="a#b"' > "$1/server/.env"
+}
+_tk_key() { sed -n 's/^QDRANT__SERVICE__API_KEY=//p' "$1/server/.env"; }
+_tk_upgrade() { # <dir> [env...] [-- version]
+  local d="$1" envs=(); shift
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
+  [ "$#" -eq 0 ] || shift
+  rm -f "$d/docker.log.imgcalls" "$d/keys"
+  TK_EXIT=0
+  TK_OUT=$(run_upgrade "$d/bin" "$d/server/install.sh" "$d/docker.log" FAKE_UP_KEYS="$d/keys" \
+    ${envs[@]+"${envs[@]}"} -- --upgrade "$@") || TK_EXIT=$?
+}
+
+T="$TMPROOT/tk1"; _tk_setup "$T"
+TK_OLD_ENV=$(cat "$T/server/.env")
+_tk_upgrade "$T" FAKE_SIGNS_IN=1
+TK_KEY=$(_tk_key "$T")
+assert_exit_zero "TK1: --upgrade exits 0" "$TK_EXIT"
+if [[ "$TK_KEY" =~ ^[0-9a-f]{64}$ ]]; then pass "TK1: .env has a 64-digit password"; else fail_test "TK1: .env has a 64-digit password" "got '$TK_KEY'"; fi
+assert_eq "TK1: the rest of .env is as it was" "$(grep -v '^QDRANT__' "$T/server/.env")" "$TK_OLD_ENV"
+assert_eq "TK1: the containers start with it, before .env has it" "$(cat "$T/keys")" "$TK_KEY none"
+assert_not_contains "TK1: the password is not printed" "$TK_OUT" "$TK_KEY"
+assert_contains "TK1: the revert command comes with what it needs first" "$TK_OUT" "first delete the QDRANT__SERVICE__API_KEY line"
+
+_tk_upgrade "$T" FAKE_SIGNS_IN=1
+assert_eq "TK2: the next upgrade keeps the password" "$(_tk_key "$T")" "$TK_KEY"
+assert_not_contains "TK2: and does not call it new" "$TK_OUT" "Qdrant now has a password"
+assert_contains "TK2: the revert command still comes with what it needs first" "$TK_OUT" "first delete the QDRANT__SERVICE__API_KEY line"
+
+assert_eq "TK2: and starts with it" "$(cat "$T/keys")" "$TK_KEY $TK_KEY"
+
+_tk_upgrade "$T" FAKE_ENVCHECK_RC=125
+assert_eq "TK3: a check that could not run leaves the password alone" "$(cat "$T/keys")" "$TK_KEY $TK_KEY"
+
+TK_SUM=$(cksum < "$T/server/.env")
+for TK_ENV in FAKE_ENVCHECK_RC=0 FAKE_ENVCHECK_RC=3; do # 3: from before the check
+  _tk_upgrade "$T" "$TK_ENV" -- 1.32.2
+  assert_eq "TK4 ($TK_ENV): a version that cannot use it is refused before the swap" "$TK_EXIT $([ -e "$T/keys" ] && echo started)" "1 "
+  assert_contains "TK4 ($TK_ENV): says how to go there" "$TK_OUT" "delete the QDRANT__SERVICE__API_KEY line"
+  assert_eq "TK4 ($TK_ENV): .env is not touched" "$(cksum < "$T/server/.env")" "$TK_SUM"
+done
+
+T="$TMPROOT/tk5"; _tk_setup "$T"
+TK_SUM=$(cksum < "$T/server/.env")
+for TK_ENV in FAKE_SIGNS_IN=0 FAKE_ENVCHECK_RC=3 FAKE_ENVCHECK_RC=125; do
+  _tk_upgrade "$T" "$TK_ENV"
+  assert_eq "TK5 ($TK_ENV): not known to use one, so none is made" "$TK_EXIT $(cat "$T/keys") $(cksum < "$T/server/.env")" "0 unset none $TK_SUM"
+  assert_contains "TK5 ($TK_ENV): and it says so" "$TK_OUT" "Qdrant has no password"
+done
+
+# No random bytes: no password, and nobody is told there is one.
+printf '#!/bin/sh\necho " ab cd"\nexit 1\n' > "$T/bin/od"; chmod +x "$T/bin/od"
+_tk_upgrade "$T" FAKE_SIGNS_IN=1
+assert_eq "TK5: no random bytes, no password" "$TK_EXIT $(cat "$T/keys") $(cksum < "$T/server/.env")" "0 unset none $TK_SUM"
+assert_contains "TK5: no random bytes: says so" "$TK_OUT" "Qdrant has no password"
+rm "$T/bin/od"
+
+# A version given for this run only: the next plain start may be an image that cannot.
+_tk_upgrade "$T" FAKE_SIGNS_IN=1 -- 1.33.0
+assert_eq "TK5: --upgrade <version> with no pin in .env makes none" "$TK_EXIT $(cat "$T/keys") $(cksum < "$T/server/.env")" "0 unset none $TK_SUM"
+assert_contains "TK5: and says what to do" "$TK_OUT" "add UM_VERSION=1.33.0 to"
+_tk_upgrade "$T" FAKE_SIGNS_IN=1 UM_IMAGE=registry.test/um:1.33.0
+assert_eq "TK5: nor does an image given for this run only" "$TK_EXIT $(cat "$T/keys") $(cksum < "$T/server/.env")" "0 unset none $TK_SUM"
+assert_contains "TK5: and says what to do about that" "$TK_OUT" "add UM_IMAGE=registry.test/um:1.33.0 to"
+printf '\nUM_VERSION=1.33.0\n' >> "$T/server/.env"
+_tk_upgrade "$T" FAKE_SIGNS_IN=1 -- 1.33.0
+if [[ "$(_tk_key "$T")" =~ ^[0-9a-f]{64}$ ]]; then pass "TK5: with the pin it makes one"; else fail_test "TK5: with the pin it makes one" "got '$(_tk_key "$T")'"; fi
+if [ "$(_tk_key "$T")" != "$TK_KEY" ]; then pass "TK5: not the one TK1 got"; else fail_test "TK5: not the one TK1 got" "$TK_KEY twice"; fi
+
+# A new image that never gets healthy: the old one must come back without the password.
+T="$TMPROOT/tk6"; _tk_setup "$T"
+TK_SUM=$(cksum < "$T/server/.env")
+make_fake_curl_unhealthy_until_rollback "$T/bin"
+_tk_upgrade "$T" FAKE_SIGNS_IN=1
+assert_contains "TK6: the rollback succeeds" "$TK_OUT" "ROLLBACK SUCCEEDED"
+assert_eq "TK6: the new image had one, the old one starts without" "$(sed 's/^[0-9a-f]\{64\} /KEY /' "$T/keys")" "KEY none
+unset none"
+assert_eq "TK6: .env is not touched" "$(cksum < "$T/server/.env")" "$TK_SUM"
+assert_not_contains "TK6: nobody is told there is a password" "$TK_OUT" "Qdrant now has a password"
+
+# With one from before, the way back needs it too; and it says what an old image would need.
+printf '\nQDRANT__SERVICE__API_KEY=mine\n' >> "$T/server/.env"
+_tk_upgrade "$T" FAKE_SIGNS_IN=1
+assert_eq "TK7: a rollback leaves a password that was there to .env" "$(cat "$T/keys")" "mine mine
+unset mine"
+_tk_upgrade "$T" FAKE_SIGNS_IN=1 FAKE_UP_RC=1
+assert_contains "TK7: a failed rollback says what an old image needs" "$TK_OUT" "first delete the QDRANT__SERVICE__API_KEY line"
+
+T="$TMPROOT/tk8"; _tk_setup "$T"; mkdir -p "$T/home"
+TK_SUM=$(cksum < "$T/server/.env")
+_teof_signal "$T" "$T/docker.log" " up -d" FAKE_DOCKER_LOG="$T/docker.log" FAKE_UP_SLEEP=3 FAKE_SIGNS_IN=1 \
+  FAKE_UP_KEYS="$T/keys" MEM0_MCP_PORT=6335 _UM_HEALTH_POLL_ATTEMPTS=1 -- --upgrade
+assert_eq "TK8: interrupted during the swap" "$TEOF_SEEN $TEOF_RC" "1 130"
+assert_eq "TK8: the roll back command it prints works: .env is not touched" "$(cksum < "$T/server/.env")" "$TK_SUM"
+
+# Once the password is saved the upgrade stands, so a signal offers no way back.
+T="$TMPROOT/tk8b"; _tk_setup "$T"
+mkdir -p "$T/home/.local/share/um/cli" "$T/repo/installer"
+printf 'sleep 3\n' > "$T/repo/installer/install-cli.sh"
+_teof_signal "$T" "$T/install.out" "Refreshing the um CLI" FAKE_DOCKER_LOG="$T/docker.log" FAKE_SIGNS_IN=1 \
+  _UM_REPO_ROOT="$T/repo" MEM0_MCP_PORT=6335 _UM_HEALTH_POLL_ATTEMPTS=1 -- --upgrade
+assert_eq "TK8: interrupted after the upgrade" "$TEOF_SEEN $TEOF_RC" "1 130"
+if [ -n "$(_tk_key "$T")" ]; then pass "TK8: .env keeps the password"; else fail_test "TK8: .env keeps the password" "it has none"; fi
+assert_not_contains "TK8: and no roll back is offered" "$TEOF_OUT" "Roll back:"
+
+# A fresh install, then a re-run, which writes .env anew.
+T="$TMPROOT/tk9"; mkdir -p "$T/vault" "$T/plugins" "$T/home"; touch "$T/home/.bashrc"
+make_fakebin "$T/bin" 200; make_fake_docker_upgrade "$T/bin"; TK_SH=$(make_isolated_server "$T/server")
+_tk_install() {
+  TK_EXIT=0
+  TK_OUT=$(run_install "$T/bin" "$TK_SH" UM_NONINTERACTIVE=1 OPENAI_API_KEY=sk-testkey12345 MEM0_USER_ID=testuser \
+    MEM0_MCP_PORT=6335 UM_VAULT_DIR="$T/vault" UM_OPENAI_API_KEY=sk-testkey12345 UM_SUMMARY_ENABLED=true \
+    UM_TEMPORAL_DECAY=false CLAUDE_PLUGINS_DIR="$T/plugins" UM_SKIP_KEY_VALIDATION=1 SHELL=/bin/bash \
+    HOME="$T/home" FAKE_UP_KEYS="$T/keys" "$@") || TK_EXIT=$?
+}
+_tk_install FAKE_SIGNS_IN=1
+TK_KEY=$(_tk_key "$T")
+assert_exit_zero "TK9: a fresh install exits 0" "$TK_EXIT"
+if [[ "$TK_KEY" =~ ^[0-9a-f]{64}$ ]]; then pass "TK9: it has a password"; else fail_test "TK9: it has a password" "got '$TK_KEY'"; fi
+_tk_install FAKE_SIGNS_IN=1
+assert_eq "TK9: a re-run keeps it" "$(_tk_key "$T")" "$TK_KEY"
+assert_eq "TK9: both starts used it" "$(cut -d' ' -f2 "$T/keys" | sort -u)" "$TK_KEY"
+rm "$T/keys"
+_tk_install
+assert_eq "TK9: a re-run on an image that cannot use it is refused before the start" "$TK_EXIT $([ -e "$T/keys" ] && echo started) $(_tk_key "$T")" "1  $TK_KEY"
+rm "$T/server/.env"
+_tk_install FAKE_SIGNS_IN=1 UM_VERSION=1.33.0
+assert_eq "TK9: a version for this run only: none is made" "$TK_EXIT $(cat "$T/keys")" "0 unset none"
+assert_contains "TK9: and it says so" "$TK_OUT" "Qdrant has no password"
+
+TK_OUT=$(env PATH="$T/bin:$PATH" _UM_REPO_ROOT="$REPO_ROOT" HOME="$T/home" CLAUDE_PLUGINS_DIR="$T/plugins" bash "$TK_SH" --verify 2>&1) || true
+assert_contains "TK10: --verify says when there is none" "$TK_OUT" "qdrant-password"
+printf 'QDRANT__SERVICE__API_KEY=mine\n' >> "$T/server/.env"
+TK_OUT=$(env PATH="$T/bin:$PATH" _UM_REPO_ROOT="$REPO_ROOT" HOME="$T/home" CLAUDE_PLUGINS_DIR="$T/plugins" bash "$TK_SH" --verify 2>&1) || true
+assert_not_contains "TK10: and nothing when there is one" "$TK_OUT" "qdrant-password"
 
 # ─── TPV: the chosen model providers reach the container ─────────────────────
 # The container's configuration is server/.env plus the few values compose pins.

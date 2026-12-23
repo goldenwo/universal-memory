@@ -218,6 +218,13 @@ jobs:
           chmod 0777 "$UM_VAULT_DIR"
           bash ./install.sh
 
+      # install.sh gives Qdrant a password, and the server above came up healthy with it. A
+      # web page open on the same machine could otherwise delete memories through this port.
+      - name: Qdrant refuses a request without the password
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:6333/collections || true)
+          [ "$code" = 401 ] || { echo "::error::expected HTTP 401 from Qdrant without its password, got '$code'"; exit 1; }
+
       # W6.2-lineage patch contract, reconciled for mem0ai@3.1.6 (#231) —
       # the patch fires `[mem0-patch] pg not installed (peer-skipped) —
       # expected on boot per W6.2` at module load: mem0 3.x collapsed the
@@ -363,6 +370,9 @@ jobs:
         run: |
           export TMPDIR="$RUNNER_TEMP/um-suite-tmp"
           rm -rf "$TMPDIR" && mkdir -p "$TMPDIR"
+          # The password install.sh made, for the tests that use the real Qdrant.
+          QDRANT__SERVICE__API_KEY=$(sed -n 's/^QDRANT__SERVICE__API_KEY=//p' .env)
+          export QDRANT__SERVICE__API_KEY
 
           # test/lint/ is a second tier that `test/*.test.mjs` does NOT match —
           # it must be named explicitly or no-raw-mkdtemp.test.mjs never runs and

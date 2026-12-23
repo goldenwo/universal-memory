@@ -36,6 +36,10 @@ cp .env.example .env    # then edit .env: set OPENAI_API_KEY, MEM0_USER_ID
 docker compose up -d
 ```
 
+With a server newer than v1.32.2, also
+[give Qdrant a password](../README.md#crossing-v1322-qdrant-gets-a-password).
+The wizard does that for you.
+
 To stop and remove: `docker compose down` (data persists in `./data/qdrant`).
 To fully reset: `docker compose down && rm -rf ./data/qdrant`.
 
@@ -171,6 +175,8 @@ values and keys it does not manage.
 After a `git pull` this also starts the Qdrant version of the new checkout.
 Crossing v1.32.2 converts the memory store for good: read
 [this section](../README.md#crossing-v1322-the-memory-store-is-converted) first.
+It also [gives Qdrant a password](../README.md#crossing-v1322-qdrant-gets-a-password),
+which you add yourself if you upgrade by hand.
 
 To upgrade by hand, check the configuration against the new image before you
 swap it in:
