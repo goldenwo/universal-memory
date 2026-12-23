@@ -612,7 +612,11 @@ server.serve_forever()
             $port = ''
             for ($i = 0; $i -lt 100 -and -not $port; $i++) {
                 Start-Sleep -Milliseconds 100
-                if (Test-Path -LiteralPath $portFile) { $port = [System.IO.File]::ReadAllText($portFile).Trim() }
+                if (-not (Test-Path -LiteralPath $portFile)) { continue }
+                # The file exists before Python has closed it, and reading it then can fail with a
+                # sharing violation (Windows error 32): not ready yet, so try again. Nothing else is caught.
+                try { $port = [System.IO.File]::ReadAllText($portFile).Trim() }
+                catch [System.IO.IOException] { if (($_.Exception.GetBaseException().HResult -band 0xFFFF) -ne 32) { throw } }
             }
             if (-not $port) { throw 'the fixture state server did not start' }
             $vars329 = With @{ PYTHONUTF8 = $null; PYTHONIOENCODING = $null; HOME = $home329; UM_SERVER_URL = "http://127.0.0.1:$port"
