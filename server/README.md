@@ -168,13 +168,17 @@ default answer, and always when non-interactive) keeps your settings,
 including keys it does not manage, and its token; `[O]verwrite` drops tuned
 values and keys it does not manage.
 
+After a `git pull` this also starts the Qdrant version of the new checkout.
+Crossing v1.32.2 converts the memory store for good: read
+[this section](../README.md#crossing-v1322-the-memory-store-is-converted) first.
+
 To upgrade by hand, check the configuration against the new image before you
 swap it in:
 
 ```bash
 docker compose pull memory-server
 docker compose run --rm --no-deps -T --entrypoint node memory-server bin/check-env.mjs
-docker compose up -d --no-deps memory-server
+docker compose up -d
 ```
 
 The middle command runs the new image's boot checks against your `.env`

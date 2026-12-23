@@ -945,6 +945,18 @@ if [ "${1:-}" = "--upgrade" ]; then
 			|| _ufail "Pull failed. The running server was NOT touched and is still serving.
   Confirm the tag exists: $_UPG_IMAGE"
 	fi
+	# A new checkout can bring a new Qdrant image. Left to `up -d`, a failed
+	# download would come after the swap began, and the rollback needs it too.
+	# Only when missing: an override may name an image that was built here.
+	_UPG_QDRANT_IMAGE=$(_compose config 2>/dev/null | awk '
+		/^  qdrant:/        { f = 1; next }
+		/^  [a-zA-Z]/       { f = 0 }
+		f && /^    image:/  { gsub(/^"|"$/, "", $2); print $2; exit }
+	' || true)
+	if [ -n "$_UPG_QDRANT_IMAGE" ] && ! docker image inspect "$_UPG_QDRANT_IMAGE" >/dev/null 2>&1; then
+		_compose pull qdrant 2>&1 | sed 's/^/[compose] /' \
+			|| _ufail "Could not fetch $_UPG_QDRANT_IMAGE. The running server was NOT touched and is still serving."
+	fi
 
 	# ── Step 3/5: PRE-FLIGHT (the load-bearing step) ─────────────────────────
 	echo ""
@@ -1034,11 +1046,13 @@ if [ "${1:-}" = "--upgrade" ]; then
 	if [ "$_UPG_HEALTHY" != "1" ]; then
 		_uwarn "$_UPG_WHY"
 		echo ""
-		echo "[upgrade] --- memory-server logs (last 50 lines) ---"
-		_compose logs --tail 50 memory-server 2>&1 | sed 's/^/[logs] /' || true
+		echo "[upgrade] --- container logs (last 50 lines each) ---"
+		_compose logs --tail 50 2>&1 | sed 's/^/[logs] /' || true
 		echo ""
 		echo "[upgrade] AUTO-ROLLBACK — restoring the image that was running..."
 		_uwarn "Restoring ${_UPG_ROLLBACK_TAG:-previous image} as $_UPG_ROLLBACK_REF"
+		_uwarn "Only the server goes back. Qdrant keeps the version of this checkout, so do not start an older"
+		_uwarn "checkout before reading 'Crossing v1.32.2' in README.md: it can overwrite memories."
 		# Shell env beats .env for compose interpolation, so exporting UM_IMAGE
 		# overrides the `image:` line for this recreate. Exported (not an
 		# inline VAR=x prefix) because assignment-prefixes on shell FUNCTIONS
@@ -1069,7 +1083,7 @@ if [ "${1:-}" = "--upgrade" ]; then
 		_UPG_RB_RECOVER="  Recover manually:
     cd $_UM_SCRIPT_DIR_Q && UM_IMAGE=$_UPG_ROLLBACK_REF docker compose up -d
     curl $_UPG_HEALTH
-  Then check: $(_compose_hint 'logs memory-server')"
+  Then check: $(_compose_hint 'logs')"
 		echo ""
 		if [ "$_UPG_RB_POLL_RC" -eq 0 ]; then
 			_ufail "ROLLBACK FAILED — compose up -d failed (exit $_UPG_RB_RC), but the server still answers at $_UPG_HEALTH. Which image it is running is not confirmed.
@@ -2153,14 +2167,14 @@ else
 			warn "Server did not become healthy within $((_UM_POLL_ATTEMPTS * 2))s."
 		fi
 		echo ""
-		echo "[install] --- memory-server logs (last 50 lines) ---"
-		_compose logs --tail 50 memory-server 2>&1 | sed 's/^/[logs] /' || true
+		echo "[install] --- container logs (last 50 lines each) ---"
+		_compose logs --tail 50 2>&1 | sed 's/^/[logs] /' || true
 		if _um_uses ollama; then
 			warn "This install uses Ollama. The container looks for it at $OLLAMA_HOST (OLLAMA_HOST in $ENV_FILE); check that Ollama is running."
 			warn "If Ollama is still downloading a model for this first start, the server comes up by itself once that is done."
 			if [ "$_um_relay" = 1 ]; then warn "The connection to Ollama has a log of its own: $(_compose_hint 'logs ollama-relay-host ollama-relay')"; fi
 		fi
-		warn "Check logs with: $(_compose_hint 'logs memory-server')"
+		warn "Check logs with: $(_compose_hint 'logs')"
 		exit 1
 	fi
 fi
