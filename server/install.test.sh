@@ -1026,6 +1026,8 @@ fi
 #   FAKE_READ_STDIN    1 ⇒ every call reads its stdin, as compose's prompts do
 #   FAKE_UP_RC         non-zero ⇒ every `compose up -d` fails
 #   FAKE_UP_SLEEP      seconds every `compose up -d` takes
+#   FAKE_QDRANT_MISSING  1 ⇒ the qdrant image is not on this machine yet
+#   FAKE_QDRANT_PULL_RC  non-zero ⇒ `compose pull qdrant` fails
 make_fake_docker_upgrade() {
   local dest="$1"
   mkdir -p "$dest"
@@ -1088,6 +1090,8 @@ if [[ "$args" == *"config"* ]]; then
   echo "    restart: unless-stopped"
   exit 0
 fi
+if [[ "$args" == *" pull qdrant" ]]; then exit "${FAKE_QDRANT_PULL_RC:-0}"; fi
+if [[ "$args" == "image inspect qdrant/"* ]] && [ "${FAKE_QDRANT_MISSING:-0}" = "1" ]; then exit 1; fi
 if [[ "$args" == *"image inspect"* ]]; then
   # Resolving the TARGET image's ID for the post-swap identity check.
   echo "${FAKE_TARGET_ID:-sha256:newimage}"
@@ -1266,6 +1270,8 @@ assert_not_contains "T20: revert command carries no -f" "$T20_OUT" "docker compo
 assert_contains "T20: points at the release notes" "$T20_OUT" "GitHub release notes"
 T20_LOGTXT=$(cat "$T20_LOG")
 assert_contains "T20: pulled the image" "$T20_LOGTXT" "pull memory-server"
+# An override may name a qdrant image that was built on this machine: no registry has it.
+assert_not_contains "T20: leaves a qdrant image that is already here alone" "$T20_LOGTXT" "pull qdrant"
 assert_contains "T20: pre-flighted via docker run" "$T20_LOGTXT" "--entrypoint node"
 assert_contains "T20: swapped via compose up -d" "$T20_LOGTXT" "up -d"
 # Order is the contract: the pre-flight must precede the swap.
@@ -1298,6 +1304,32 @@ T21_LOGTXT=$(cat "$T21_LOG")
 # THE load-bearing assertion: the running container was never touched.
 assert_not_contains "T21: never ran compose up -d" "$T21_LOGTXT" "up -d"
 
+# ─── T21b: a new qdrant image is fetched before the swap, not by it ──────────
+echo ""
+echo "=== T21b: --upgrade fetches a missing qdrant image before it touches the stack ==="
+T21B="$TMPROOT/t21b"
+mkdir -p "$T21B/server"
+make_fakebin "$T21B/bin" 200
+make_fake_docker_upgrade "$T21B/bin"
+T21B_SH=$(make_isolated_server "$T21B/server")
+T21B_EXIT=0
+T21B_OUT=$(run_upgrade "$T21B/bin" "$T21B_SH" "$T21B/docker.log" FAKE_QDRANT_MISSING=1 -- --upgrade) || T21B_EXIT=$?
+assert_exit_zero "T21b: exits 0" "$T21B_EXIT"
+T21B_PULL_LINE=$(grep -n -- " pull qdrant" "$T21B/docker.log" | head -1 | cut -d: -f1 || true)
+T21B_UP_LINE=$(grep -n -- " up -d" "$T21B/docker.log" | head -1 | cut -d: -f1 || true)
+if [ "${T21B_PULL_LINE:-999999}" -lt "${T21B_UP_LINE:-0}" ]; then
+  pass "T21b: qdrant is fetched BEFORE the swap"
+else
+  fail_test "T21b: qdrant is fetched BEFORE the swap" "pull@${T21B_PULL_LINE:-none} up@${T21B_UP_LINE:-none}"
+fi
+rm -f "$T21B/docker.log" "$T21B/docker.log.imgcalls"
+T21B_EXIT=0
+T21B_OUT=$(run_upgrade "$T21B/bin" "$T21B_SH" "$T21B/docker.log" FAKE_QDRANT_MISSING=1 FAKE_QDRANT_PULL_RC=1 -- --upgrade) || T21B_EXIT=$?
+assert_exit_nonzero "T21b: a failed qdrant download exits non-zero" "$T21B_EXIT"
+assert_contains "T21b: names the image it could not fetch" "$T21B_OUT" "Could not fetch qdrant/qdrant:"
+assert_contains "T21b: says the running server was not touched" "$T21B_OUT" "NOT touched"
+assert_not_contains "T21b: compose up never ran" "$(cat "$T21B/docker.log")" " up -d"
+
 # ─── T22: unhealthy after swap ⇒ auto-rollback to the ORIGINAL image ─────────
 echo ""
 echo "=== T22: --upgrade auto-rolls-back when the new container is unhealthy ==="
@@ -1317,6 +1349,8 @@ assert_contains "T22: announces the auto-rollback" "$T22_OUT" "AUTO-ROLLBACK"
 assert_contains "T22: dumps container logs for diagnosis" "$T22_OUT" "ERR_MODULE_NOT_FOUND"
 assert_contains "T22: reports the rollback outcome" "$T22_OUT" "ROLLBACK SUCCEEDED"
 assert_contains "T22: names the image it restored" "$T22_OUT" "sha256:deadbeef"
+assert_contains "T22: says qdrant did not go back" "$T22_OUT" "Qdrant keeps the version of this checkout"
+assert_contains "T22: shows every container's log, qdrant's included" "$(cat "$T22_LOG")" "logs --tail 50 UM_IMAGE="
 # LOAD-BEARING 1: the protective tag is applied to the ORIGINAL image ID, not
 # to its tag — on a latest→latest upgrade the tag now points at the bad image.
 if grep -q "ARGS=tag sha256:deadbeef um-rollback:previous" "$T22_LOG"; then
@@ -1542,6 +1576,7 @@ T29E_EXIT=0
 T29E_OUT=$(run_upgrade "$T29E/bin" "$T29E_SH" "$T29E/docker.log" FAKE_UP_RC=1 _UM_HEALTH_POLL_ATTEMPTS=5 -- --upgrade) || T29E_EXIT=$?
 assert_exit_nonzero "T29e: exits non-zero" "$T29E_EXIT"
 assert_contains "T29e: says the server is DOWN" "$T29E_OUT" "ROLLBACK FAILED — the server is DOWN"
+assert_contains "T29e: warns against an older checkout, which can overwrite memories" "$T29E_OUT" "do not start an older"
 assert_eq "T29e: asked the server once before saying so" "$(wc -l < "$T29E/bin/health-probes" 2>/dev/null | tr -d ' ')" "1"
 assert_contains "T29e: prints the recovery command" "$T29E_OUT" "UM_IMAGE=um-rollback:previous docker compose up -d"
 
@@ -2636,6 +2671,7 @@ TCE4_SECS=$(( $(date +%s) - TCE4_START ))
 assert_exit_nonzero "TCE4: install exits non-zero" "$TCE4_EXIT"
 assert_contains "TCE4: names the crash loop" "$TCE4_OUT" "CRASH-LOOPING"
 assert_contains "TCE4: shows the server's log" "$TCE4_OUT" "Qdrant unreachable after 30 attempts"
+assert_eq "TCE4: asks for every container's log, qdrant's included" "$(grep -cE 'logs --tail 50$' "$T/docker.log")" "1"
 if [ "$TCE4_SECS" -lt 30 ]; then pass "TCE4: does not wait out the clock"; else fail_test "TCE4: does not wait out the clock" "took ${TCE4_SECS}s"; fi
 
 echo ""

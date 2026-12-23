@@ -209,7 +209,7 @@ Paste this into Claude Code, or any coding agent that can run a shell:
    - Without `claude`, step 2 still installs the server and the `um` CLI, but no plugin. In step 3, the `plugin-registered` line fails and every other line must pass. Stop there and tell the user to install Claude Code, then run `bash installer/install.sh --plugin-cc --yes` from the clone, then step 4.
    - Install as a regular user, not root: the server container runs unprivileged and can't write a vault that root creates.
    - `OPENAI_API_KEY` must already be set. Never echo it, write it into the chat, or put it on a command line. `server/.env` and `~/.um/auth-token` hold the key and the server's access token: never print, `cat` or `grep` them. None of the fixes below needs to read them.
-2. **Install, non-interactively.** If `~/.um/endpoint` exists, or `UM_SERVER_URL` is set, and names a server other than `localhost`, this machine already uses a remote server: stop and ask the user before installing a local one. Then look for an existing install with `docker compose ls --all --filter 'name=^universal-memory$'`. If it lists one, the first path in its CONFIG FILES column, minus its trailing `server/docker-compose.yml` (`server\docker-compose.yml` on Windows), is that install's checkout. Use it wherever this section says `~/universal-memory`: run `git pull` and then `bash server/install.sh --upgrade` in it (see [Upgrading](#upgrading)), and go on to step 3. Otherwise:
+2. **Install, non-interactively.** If `~/.um/endpoint` exists, or `UM_SERVER_URL` is set, and names a server other than `localhost`, this machine already uses a remote server: stop and ask the user before installing a local one. Then look for an existing install with `docker compose ls --all --filter 'name=^universal-memory$'`. If it lists one, the first path in its CONFIG FILES column, minus its trailing `server/docker-compose.yml` (`server\docker-compose.yml` on Windows), is that install's checkout. Use it wherever this section says `~/universal-memory`: run `git pull` and then `bash server/install.sh --upgrade` in it (see [Upgrading](#upgrading)), and go on to step 3. If that install is v1.32.2 or older, first ask the user whether to [copy the memory store](#crossing-v1322-the-memory-store-is-converted), because the upgrade converts it for good. Otherwise:
    ```bash
    git clone https://github.com/goldenwo/universal-memory ~/universal-memory
    cd ~/universal-memory
@@ -341,7 +341,7 @@ universal-memory/
 
 ## Upgrading
 
-universal-memory is three separately-updated surfaces — the **server**, the **Claude Code plugin**, and the **`um` CLI** — and they update through three different mechanisms. The server is below; do it first, because the plugin will not talk to a server older than itself.
+universal-memory is three separately-updated surfaces — the **server**, the **Claude Code plugin**, and the **`um` CLI** — and they update through three different mechanisms. The server is below; do it first, because the plugin will not talk to a server older than itself. **Coming from v1.32.2 or older, [read this first](#crossing-v1322-the-memory-store-is-converted): the upgrade converts your memory store for good.**
 
 ```bash
 git pull                        # compose and installer changes come with the repo, not the image
@@ -375,9 +375,25 @@ Anything the shipped compose file cannot know — an alternate qdrant image for 
 
 </details>
 
-universal-memory is in active 1.x development and may ship breaking changes between minor versions. Before updating a production install, review the GitHub release notes for the versions you are crossing, and pin a release tag rather than tracking `latest`. Your data is three host directories: the vault (`UM_VAULT_DIR`), the vector index (`server/data/qdrant`), and mem0's history plus the capture counters (`server/data/mem0-history`). Snapshot all three before crossing versions; the vault is plain markdown, so keeping it under git is enough. The counters/ledger SQLite file (`um-counters.db`) runs in WAL mode, so copy it with the server stopped (or via sqlite's `.backup`) — a mid-write file copy of the `.db` alone misses the `-wal` sibling.
+universal-memory is in active 1.x development and may ship breaking changes between minor versions. Before updating a production install, review the GitHub release notes for the versions you are crossing, and pin a release tag rather than tracking `latest`. Your data is three host directories: the vault (`UM_VAULT_DIR`), the vector index (`server/data/qdrant`), and mem0's history plus the capture counters (`server/data/mem0-history`). Snapshot all three before crossing versions; the vault is plain markdown, so keeping it under git is enough. Copy the vector index only while the whole stack is stopped (`docker compose stop`). The counters/ledger SQLite file (`um-counters.db`) runs in WAL mode, so copy it with the server stopped (or via sqlite's `.backup`) — a mid-write file copy of the `.db` alone misses the `-wal` sibling.
 
 Published images: `ghcr.io/goldenwo/universal-memory-server` — semver tags (`X.Y.Z`, `X.Y`) and `latest` for stable releases.
+
+### Crossing v1.32.2: the memory store is converted
+
+After v1.32.2 the compose file runs Qdrant 1.17.1 instead of 1.13.0, which closes a security hole (CVE-2026-25628). The Qdrant version comes from your checkout, so after a `git pull` both `--upgrade` and `docker compose up -d` start the new one, and its first start converts the memory store in `server/data/qdrant`. (If your override file mounts another folder at `/qdrant/storage`, that folder is meant everywhere below.)
+
+There is no way to convert it back. If you may want to return to an older version, copy the folder before you pull: in `server/`, `docker compose stop`, make the copy, then `docker compose start`, because `--upgrade` needs a running server. Memories you save after that are not in the copy.
+
+The first start usually takes seconds, on a slow disk minutes, and needs about 2 GB of free disk space for each memory collection (a reindex keeps the old one). `docker compose logs qdrant` shows its progress. Let it finish.
+
+- **If the conversion was interrupted, Qdrant may refuse to start again**, with `failed to open mutable map index` in its log. No memories are lost. Stop the stack, run this in `server/` (with sudo on Linux) and start it again. It deletes only the search indexes, which Qdrant then rebuilds:
+
+  ```bash
+  find data/qdrant/collections -path '*/payload_index/*' -prune ! -name config.json -exec rm -rf {} +
+  ```
+- **Never start v1.32.2 or an older checkout on a converted store.** Its Qdrant shows the store as empty, without an error, and writes over your memories, from the server's own start onwards. If it happened, stop the stack at once and start the newer checkout again: it shows every memory that was not overwritten. Use your copy only if too much is gone, and move the damaged folder aside first, because it holds everything saved since the copy. `--upgrade <older version>` from the newer checkout and the automatic rollback are safe: they change only the server.
+- **Your own Qdrant image in `docker-compose.override.yml` stays as it is.** Below 1.16.0 it still has the security hole. Do not set it to 1.18 or later before 1.17.1 has opened the store once: those versions show almost none of the old memories, and going back to 1.17.1 does not bring back all of them.
 
 ---
 
