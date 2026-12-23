@@ -9,6 +9,7 @@
 
 import http from 'node:http';
 import { createHash } from 'node:crypto';
+import { qdrantConnection } from '../../../server/lib/qdrant-connection.mjs';
 
 /** A vector of `size` that is close to the vectors of texts with the same words. */
 export function vectorFor(text, size) {
@@ -193,7 +194,8 @@ export async function startQdrant() {
     : null;
   const backend = real
     ? async (method, url, text) => {
-      const r = await fetch(real + url, { method, headers: { 'content-type': 'application/json' }, body: text || undefined });
+      const headers = { 'content-type': 'application/json', ...qdrantConnection().headers };
+      const r = await fetch(real + url, { method, headers, body: text || undefined });
       return { status: r.status, body: await r.text() };
     }
     : createFakeQdrant();

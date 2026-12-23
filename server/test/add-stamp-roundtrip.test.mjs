@@ -13,7 +13,8 @@
  * the unit tests can't see.
  *
  * Gating: UM_QDRANT_INTEGRATION=1 (set by smoke.yml after qdrant is up).
- * Defaults to QDRANT_HOST=localhost, QDRANT_PORT=6333, and
+ * Defaults to QDRANT_HOST=localhost, QDRANT_PORT=6333, no
+ * QDRANT__SERVICE__API_KEY, and
  * QDRANT_COLLECTION=stamp_roundtrip_test (separate collection from the
  * main 'memories' so stamp test data doesn't pollute production data).
  */
@@ -25,15 +26,14 @@ import { QdrantClient } from '@qdrant/js-client-rest';
 import { writeStamp, readStamp } from '../lib/embedding-stamp.mjs';
 import { getEmbedderConfig } from '../lib/embed.mjs';
 import { getFactsLlmConfig } from '../lib/facts.mjs';
+import { qdrantConnection, qdrantStoreConfig } from '../lib/qdrant-connection.mjs';
 
 const SKIP = !process.env.UM_QDRANT_INTEGRATION;
 
-const QDRANT_HOST = process.env.QDRANT_HOST ?? 'localhost';
-const QDRANT_PORT = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
 const COLLECTION = process.env.QDRANT_COLLECTION ?? 'stamp_roundtrip_test';
 
 async function ensureCleanCollection() {
-  const client = new QdrantClient({ host: QDRANT_HOST, port: QDRANT_PORT });
+  const client = new QdrantClient(qdrantConnection());
   // Idempotent reset: delete-if-exists then create. Each test run starts clean
   // so prior runs' stamps don't shadow the current write. Narrow the catch to
   // 404 only — connection-refused / auth failures must NOT be swallowed
@@ -63,7 +63,7 @@ test('DE5 stamp roundtrip via umAdd → mem0.getAll (mock-SDK + real qdrant)', {
       llm: getFactsLlmConfig(env),
       vectorStore: {
         provider: 'qdrant',
-        config: { host: QDRANT_HOST, port: QDRANT_PORT, collectionName: COLLECTION },
+        config: await qdrantStoreConfig(process.env, COLLECTION),
       },
     });
 

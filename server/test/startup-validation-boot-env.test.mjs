@@ -22,6 +22,8 @@ const VALID = { MEM0_USER_ID: 'boot-env-test', OPENAI_API_KEY: 'sk-test' };
 // One environment per refusal class, in boot order, with the start of its FATAL text.
 const REFUSED = [
   ['no user id', { OPENAI_API_KEY: 'sk-test' }, 'MEM0_USER_ID is required'],
+  ['an empty Qdrant password', { ...VALID, QDRANT__SERVICE__API_KEY: '' }, 'QDRANT__SERVICE__API_KEY is set but empty'],
+  ['a blank Qdrant password', { ...VALID, QDRANT__SERVICE__API_KEY: '  ' }, 'QDRANT__SERVICE__API_KEY is set but empty'],
   ['a malformed checked knob', { ...VALID, UM_RATE_LIMIT_BURST: '10.5' }, 'UM_RATE_LIMIT_BURST must be'],
   ['a provider without the surface', { ...VALID, UM_EMBEDDING_PROVIDER: 'anthropic', ANTHROPIC_API_KEY: 'k' },
     'anthropic does not support embeddings'],
@@ -59,6 +61,15 @@ test('check-env: an environment the server accepts exits 0', () => {
   const r = run(CHECK_ENV, VALID);
   assert.equal(r.status, 0, `exit status; stderr: ${r.stderr}`);
   assert.match(r.stdout, /\[check-env\] ok/);
+});
+
+// install.sh gives Qdrant a password only when the target image prints this line, and refuses to
+// start an image that does not on an .env that has one. Reword it here and in install.sh together.
+test('check-env: says that this server can sign in to Qdrant, in the words install.sh looks for', () => {
+  const said = run(CHECK_ENV, VALID).stdout;
+  const installer = readFileSync(fileURLToPath(new URL('../install.sh', import.meta.url)), 'utf8');
+  const [, wanted] = /"\$_UM_ENVCHECK_OUT" == \*'([^']+)'\*/.exec(installer);
+  assert.ok(said.includes(wanted), `install.sh looks for ${JSON.stringify(wanted)}, check-env said ${JSON.stringify(said)}`);
 });
 
 // The contract the installer relies on: check-env refuses an environment exactly when the

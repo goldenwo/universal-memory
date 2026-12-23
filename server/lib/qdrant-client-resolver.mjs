@@ -27,9 +27,10 @@ const clientCache = new WeakMap();
 export async function getRealClient(memory) {
   const cached = clientCache.get(memory);
   if (cached) return cached;
-  const { host, port } = memory.config.vectorStore.config;
+  const { host, port, headers, client: shared } = memory.config.vectorStore.config;
+  if (shared) return shared; // qdrant-connection.mjs: mem0 was given a signed-in client
   const { QdrantClient } = await import('@qdrant/js-client-rest');
-  const client = new QdrantClient({ host, port });
+  const client = new QdrantClient({ host, port, headers });
   clientCache.set(memory, client);
   return client;
 }

@@ -124,7 +124,8 @@ import { embed, embedBatchOf, embedMany, expectedEmbeddingDim, getEmbedderConfig
 import { readStamp, writeStamp } from '../server/lib/embedding-stamp.mjs';
 import { umGetEvery } from '../server/lib/mem0-read.mjs';
 import { getRealClient } from '../server/lib/qdrant-client-resolver.mjs';
-import { requireCheckedKnob, serverUrl } from '../server/lib/checked-knobs.mjs';
+import { qdrantConnection, qdrantStoreConfig } from '../server/lib/qdrant-connection.mjs';
+import { serverUrl } from '../server/lib/checked-knobs.mjs';
 import { parseFrontmatter } from '../server/lib/frontmatter.mjs';
 import { NOOP_METRICS } from '../server/lib/metrics.mjs';
 import { resolveHistoryDbPath } from '../server/lib/history-db-path.mjs';
@@ -939,12 +940,7 @@ export async function createMemoryInstance({ env, collection }) {
     embedder: getEmbedderConfig(env),
     vectorStore: {
       provider: 'qdrant',
-      config: {
-        host: env.QDRANT_HOST || 'localhost',
-        // As the server reads it: a malformed QDRANT_PORT throws rather than meaning 6333.
-        port: requireCheckedKnob('QDRANT_PORT', env),
-        collectionName: collection,
-      },
+      config: await qdrantStoreConfig(env, collection),
     },
     llm: getFactsLlmConfig(env),
     historyDbPath: resolveHistoryDbPath(env).path, // the server's own rule (/var/lib/mem0 mount, else /tmp)
@@ -1069,7 +1065,7 @@ export async function runReindex(opts) {
   const userId = env.MEM0_USER_ID || RESOLVED_USER_ID;
   const alias = env.QDRANT_COLLECTION || DEFAULT_COLLECTION;
   // As the server reads it: a malformed QDRANT_PORT throws rather than meaning 6333.
-  const server = { host: env.QDRANT_HOST || 'localhost', port: requireCheckedKnob('QDRANT_PORT', env) };
+  const server = qdrantConnection(env);
 
   const { createCheckpointClient } = await import('./lib/checkpoint.mjs');
   const pricing = await import('../server/lib/pricing.mjs');
@@ -1335,6 +1331,7 @@ Required env: UM_EMBEDDING_PROVIDER, UM_EMBEDDING_MODEL (the new ones),
               UM_VAULT_DIR, the provider's API key if it needs one.
 Optional env: MEM0_USER_ID (default 'test-user'; must be the server's),
               QDRANT_HOST (localhost), QDRANT_PORT (6333),
+              QDRANT__SERVICE__API_KEY (Qdrant's password, if it has one),
               QDRANT_COLLECTION (default 'memories'),
               MEM0_MCP_PORT (6335; where to look for a running server).
 

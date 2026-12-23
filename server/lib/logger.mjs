@@ -88,21 +88,13 @@ let _patterns = null;
 function getKeyPatterns() {
   if (_patterns) return _patterns;
   const patterns = [...STATIC_KEY_PATTERNS];
-  const tok = process.env.UM_AUTH_TOKEN;
-  if (typeof tok === 'string' && tok.length >= 16) {
-    // Escape regex metachars (defensive — install.sh emits hex but custom
-    // operator-set tokens may include `-`, `+`, `/`, `=`, etc.).
-    const escaped = tok.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-    patterns.push(new RegExp(escaped, 'g'));
-  }
-  // Social-login: the configured GitHub OAuth client secret has no statically
-  // known format (GitHub mints arbitrary opaque strings), so capture the active
-  // value as a literal-match pattern — same lazy-init + length≥16 guard as
-  // UM_AUTH_TOKEN — to redact it if any code path ever logs it raw.
-  const ghSecret = process.env.UM_OAUTH_IDP_GITHUB_CLIENT_SECRET;
-  if (typeof ghSecret === 'string' && ghSecret.length >= 16) {
-    const escaped = ghSecret.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-    patterns.push(new RegExp(escaped, 'g'));
+  // Secrets whose format is not known in advance: install.sh makes hex, but the
+  // operator may set anything, and GitHub mints the client secret. Shorter values
+  // would also match ordinary text.
+  for (const name of ['UM_AUTH_TOKEN', 'UM_OAUTH_IDP_GITHUB_CLIENT_SECRET', 'QDRANT__SERVICE__API_KEY']) {
+    const secret = process.env[name];
+    if (typeof secret !== 'string' || secret.length < 16) continue;
+    patterns.push(new RegExp(secret.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'), 'g'));
   }
   _patterns = Object.freeze(patterns);
   return _patterns;

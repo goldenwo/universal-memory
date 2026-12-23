@@ -195,6 +195,21 @@ test('redacts a GitHub access token (gho_) in a message', () => {
   assert.ok(!JSON.stringify(captured).includes('gho_ABC123leak'));
 });
 
+test('redacts the configured Qdrant password', () => {
+  const saved = process.env.QDRANT__SERVICE__API_KEY;
+  process.env.QDRANT__SERVICE__API_KEY = 'a-qdrant-password-abcdef';
+  _resetKeyPatternsForTest();
+  try {
+    const captured = [];
+    const log = makeLogger({ stream: { write: (l) => captured.push(JSON.parse(l)) } });
+    log.error({ msg: 'leaking a-qdrant-password-abcdef oops' });
+    assert.ok(!JSON.stringify(captured).includes('a-qdrant-password-abcdef'));
+  } finally {
+    if (saved === undefined) delete process.env.QDRANT__SERVICE__API_KEY; else process.env.QDRANT__SERVICE__API_KEY = saved;
+    _resetKeyPatternsForTest();
+  }
+});
+
 test('redacts the configured UM_OAUTH_IDP_GITHUB_CLIENT_SECRET value', () => {
   const saved = process.env.UM_OAUTH_IDP_GITHUB_CLIENT_SECRET;
   process.env.UM_OAUTH_IDP_GITHUB_CLIENT_SECRET = 'gh-client-secret-abcdefghijklmnop';

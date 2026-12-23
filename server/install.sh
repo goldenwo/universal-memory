@@ -354,10 +354,60 @@ _um_envcheck_reason() {
 	fi
 }
 
-# #320 — a non-loopback Qdrant publish is an unauthenticated read AND write
-# path to the whole vector store, reachable from the LAN and from any overlay
-# network the host is on. Qdrant in this stack runs with no API key of its
-# own (it does not need one behind a loopback bind), and the server's bearer
+# Qdrant's password, QDRANT__SERVICE__API_KEY in .env. Without one, a web page
+# open in a browser on this machine can get at the memories through Qdrant's port.
+# Not publishing the port would not be enough: a native Linux engine lets the host,
+# and so its browser, reach the container's own address.
+#
+# Server images up to 1.32.2 cannot sign in with one and do not start against a
+# Qdrant that wants it. So .env gets one only when the image that starts now, and
+# the next time, can use it. Nothing here ever takes it out.
+
+# The image compose starts the service $1 from.
+_um_service_image() {
+	_compose config 2>/dev/null | awk -v service="  $1:" '
+		$0 == service      { f = 1; next }
+		/^  [a-zA-Z]/      { f = 0 }
+		f && /^    image:/ { gsub(/^"|"$/, "", $2); print $2; exit }
+	' || true
+}
+
+# Will the next start run the image this run starts? Not when the version came with
+# this command (--upgrade <version>, UM_VERSION=x install.sh): a plain
+# `docker compose up -d` goes back to what .env says. A local build counts as yes:
+# whoever makes one has to ask for it on every start anyway.
+_um_next_start_is_same_image() {
+	[ "$(_um_service_image memory-server)" = "$(unset UM_IMAGE UM_VERSION; _um_service_image memory-server)" ]
+}
+
+# Can the image _um_check_env_in_image just ran sign in with a password? $1 is what
+# that returned. 0 yes, 1 no, 2 not known: the check could not run.
+_um_image_takes_qdrant_key() {
+	case "$1" in 0|3) ;; *) return 2 ;; esac
+	[[ "$_UM_ENVCHECK_OUT" == *'[check-env] signs in to Qdrant'* ]] || return 1
+}
+
+# Makes a password for the next `compose up`, in the environment only: compose
+# reads that before .env. Returns 1 when the machine gives no random bytes.
+_um_new_qdrant_key() {
+	local _key
+	_key=$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') || true
+	[[ "$_key" =~ ^[0-9a-f]{64}$ ]] || return 1
+	export QDRANT__SERVICE__API_KEY="$_key"
+}
+
+# Adds the password made above to .env, for every start after this one.
+_um_save_qdrant_key() {
+	local _nl=""
+	[ -z "$(tail -c1 "$ENV_FILE")" ] || _nl=$'\n'
+	printf '%sQDRANT__SERVICE__API_KEY=%s\n' "$_nl" "$QDRANT__SERVICE__API_KEY" >> "$ENV_FILE"
+}
+
+_UM_NO_QDRANT_KEY="Qdrant has no password, so a web page open on this machine can get at your memories. README.md, \"Qdrant gets a password\", says how to set one."
+
+# #320 — a non-loopback Qdrant publish opens the whole vector store to the LAN
+# and to any overlay network the host is on: to everyone when it has no password,
+# and with the password sent unencrypted when it has one. The server's bearer
 # auth on /api/* says nothing about the store underneath — GET /api/stats can
 # 401 while the store answers 200 to anyone who asks. docker-compose.yml's
 # default is loopback-only; the override is a bare host:port string with no
@@ -381,9 +431,9 @@ _um_qdrant_nonloopback() {
 _um_qdrant_warning_lines() {
 	printf '%s\n' \
 		"UM_QDRANT_PORT=$1 publishes Qdrant on every interface (a bare port, or a 0.0.0.0 host)." \
-		"  Qdrant runs here with no authentication of its own; the server's bearer token does NOT" \
-		"  protect the store underneath, so this is an unauthenticated read+write path to every" \
-		"  memory from the LAN and any overlay network. Keep a loopback prefix, e.g." \
+		"  The server's bearer token does NOT protect the store underneath. Without a Qdrant password" \
+		"  anyone on the LAN or an overlay network can read and change every memory; with one, the" \
+		"  password crosses that network unencrypted. Keep a loopback prefix, e.g." \
 		"  UM_QDRANT_PORT=127.0.0.1:${1##*:}, or drop the publish with a docker-compose.override.yml (#320)."
 }
 
@@ -471,8 +521,9 @@ if [ "${1:-}" = "--verify" ]; then
   # #320: advisory, never a failed check — see _um_qdrant_nonloopback.
   _qbad="$(_um_qdrant_nonloopback)"
   if [ -n "$_qbad" ]; then
-    _vwarn "qdrant-publish" "UM_QDRANT_PORT=$_qbad publishes Qdrant on every interface — unauthenticated store; keep a 127.0.0.1: prefix (#320)"
+    _vwarn "qdrant-publish" "UM_QDRANT_PORT=$_qbad publishes Qdrant on every interface, open to the whole network unless it has a password; keep a 127.0.0.1: prefix (#320)"
   fi
+  [ -n "$(_um_env_file_value QDRANT__SERVICE__API_KEY)" ] || _vwarn "qdrant-password" "$_UM_NO_QDRANT_KEY"
 
   _PORT="$(_resolved_host_port)"
   _PLUGINS_ROOT="${CLAUDE_PLUGINS_DIR:-$HOME/.claude/plugins}"
@@ -905,6 +956,9 @@ if [ "${1:-}" = "--upgrade" ]; then
 		if [ "${_UPG_SWAPPED:-0}" = "1" ]; then
 			printf '\033[1;31m[upgrade]\033[0m %s\n' "Interrupted AFTER the swap started — the stack may be running the new, unverified image." >&2
 			printf '\033[1;31m[upgrade]\033[0m %s\n' "  Roll back:  cd $_UM_SCRIPT_DIR_Q && UM_IMAGE=$_UPG_ROLLBACK_REF docker compose up -d" >&2
+			if [ -n "$(_um_env_file_value QDRANT__SERVICE__API_KEY)" ]; then
+				printf '\033[1;31m[upgrade]\033[0m %s\n' "    If that is 1.32.2 or older, first delete the QDRANT__SERVICE__API_KEY line from $ENV_FILE." >&2
+			fi
 			printf '\033[1;31m[upgrade]\033[0m %s\n' "  Or verify:  curl $_UPG_HEALTH" >&2
 		else
 			printf '\033[1;32m[upgrade]\033[0m %s\n' "Interrupted before the swap — your running server is untouched." >&2
@@ -925,11 +979,7 @@ if [ "${1:-}" = "--upgrade" ]; then
 	# images of everything the service `depends_on` (qdrant), in unspecified
 	# order, so taking the first line can hand back qdrant's image instead.
 	# Match the service by NAME and take its `image:` key.
-	_UPG_IMAGE=$(_compose config 2>/dev/null | awk '
-		/^  memory-server:/ { f = 1; next }
-		/^  [a-zA-Z]/       { f = 0 }
-		f && /^    image:/  { gsub(/^"|"$/, "", $2); print $2; exit }
-	' || true)
+	_UPG_IMAGE=$(_um_service_image memory-server)
 	if [ -z "$_UPG_IMAGE" ]; then
 		# Fallback: mirror the default in docker-compose.yml's memory-server
 		# `image:` line. Pinned against drift by install.test.sh (T26).
@@ -948,11 +998,7 @@ if [ "${1:-}" = "--upgrade" ]; then
 	# A new checkout can bring a new Qdrant image. Left to `up -d`, a failed
 	# download would come after the swap began, and the rollback needs it too.
 	# Only when missing: an override may name an image that was built here.
-	_UPG_QDRANT_IMAGE=$(_compose config 2>/dev/null | awk '
-		/^  qdrant:/        { f = 1; next }
-		/^  [a-zA-Z]/       { f = 0 }
-		f && /^    image:/  { gsub(/^"|"$/, "", $2); print $2; exit }
-	' || true)
+	_UPG_QDRANT_IMAGE=$(_um_service_image qdrant)
 	if [ -n "$_UPG_QDRANT_IMAGE" ] && ! docker image inspect "$_UPG_QDRANT_IMAGE" >/dev/null 2>&1; then
 		_compose pull qdrant 2>&1 | sed 's/^/[compose] /' \
 			|| _ufail "Could not fetch $_UPG_QDRANT_IMAGE. The running server was NOT touched and is still serving."
@@ -1000,6 +1046,28 @@ if [ "${1:-}" = "--upgrade" ]; then
 			_um_envcheck_reason "$_UM_ENVCHECK_OUT" | sed 's/^/[preflight] /' >&2
 			_uwarn "Could not run the config check (exit $_UPG_ENVCHECK_RC); going on — the health check after the swap still guards it." ;;
 	esac
+
+	# Qdrant's password. A new one stays out of .env until the new server is healthy,
+	# so a rollback, a Ctrl-C or a lost connection has nothing to undo.
+	_UPG_NEW_QDRANT_KEY=0
+	_UPG_NO_KEY_WHY="$_UM_NO_QDRANT_KEY"
+	_UPG_TAKES_KEY=0
+	_um_image_takes_qdrant_key "$_UPG_ENVCHECK_RC" || _UPG_TAKES_KEY=$?
+	if [ -n "$(_um_env_file_value QDRANT__SERVICE__API_KEY)" ]; then
+		[ "$_UPG_TAKES_KEY" -ne 1 ] || _ufail "Pre-flight FAILED — $_UPG_IMAGE cannot sign in to Qdrant with the password in $ENV_FILE, so it would not start.
+
+  NOTHING WAS SWAPPED. Your running server is untouched and still serving.
+
+  To run this version, delete the QDRANT__SERVICE__API_KEY line from $ENV_FILE and re-run: bash server/install.sh --upgrade${_UPG_VERSION:+ $_UPG_VERSION}"
+	elif [ "$_UPG_TAKES_KEY" -eq 0 ]; then
+		if ! _um_next_start_is_same_image; then
+			_UPG_PIN="UM_VERSION=${UM_VERSION:-}"
+			[ -z "${UM_IMAGE:-}" ] || _UPG_PIN="UM_IMAGE=$UM_IMAGE"
+			_UPG_NO_KEY_WHY="Qdrant has no password yet: the next plain 'docker compose up -d' may start an older version, which cannot use one. To get one, add $_UPG_PIN to $ENV_FILE and run --upgrade again."
+		elif _um_new_qdrant_key; then
+			_UPG_NEW_QDRANT_KEY=1
+		fi
+	fi
 
 	# ── Step 4/5: swap ───────────────────────────────────────────────────────
 	echo ""
@@ -1059,6 +1127,8 @@ if [ "${1:-}" = "--upgrade" ]; then
 		# have shell/mode-dependent persistence — not something a rollback path
 		# should be betting on.
 		export UM_IMAGE="$_UPG_ROLLBACK_REF"
+		# Back to the password in .env, or to none: a new one is only in this shell.
+		unset QDRANT__SERVICE__API_KEY
 		_UPG_RB_RC=0
 		_compose up -d 2>&1 | sed 's/^/[compose] /' || _UPG_RB_RC=$?
 		# A failed compose up says nothing about what is running: it can stop before
@@ -1084,6 +1154,10 @@ if [ "${1:-}" = "--upgrade" ]; then
     cd $_UM_SCRIPT_DIR_Q && UM_IMAGE=$_UPG_ROLLBACK_REF docker compose up -d
     curl $_UPG_HEALTH
   Then check: $(_compose_hint 'logs')"
+		if [ -n "$(_um_env_file_value QDRANT__SERVICE__API_KEY)" ]; then
+			_UPG_RB_RECOVER="$_UPG_RB_RECOVER
+  If that image is 1.32.2 or older, first delete the QDRANT__SERVICE__API_KEY line from $ENV_FILE: it cannot use one."
+		fi
 		echo ""
 		if [ "$_UPG_RB_POLL_RC" -eq 0 ]; then
 			_ufail "ROLLBACK FAILED — compose up -d failed (exit $_UPG_RB_RC), but the server still answers at $_UPG_HEALTH. Which image it is running is not confirmed.
@@ -1091,6 +1165,18 @@ $_UPG_RB_RECOVER"
 		fi
 		_ufail "ROLLBACK FAILED — the server is DOWN and needs a hand.
 $_UPG_RB_RECOVER"
+	fi
+
+	# The upgrade stands: from here on Ctrl-C has nothing to roll back.
+	trap 'exit 130' INT TERM
+	if [ "$_UPG_NEW_QDRANT_KEY" = 1 ]; then
+		if _um_save_qdrant_key; then
+			_uok "Qdrant now has a password: QDRANT__SERVICE__API_KEY in $ENV_FILE."
+		else
+			_uwarn "Could not write $ENV_FILE, so Qdrant's new password lasts only until the next 'docker compose up -d'."
+		fi
+	elif [ -z "$(_um_env_file_value QDRANT__SERVICE__API_KEY)" ]; then
+		_uwarn "$_UPG_NO_KEY_WHY"
 	fi
 
 	# ── Post-success: refresh the um CLI ─────────────────────────────────────
@@ -1157,6 +1243,10 @@ EOF
 ║
 EOF
 	printf '║ To revert to the previous image:\n'
+	if [ -n "$(_um_env_file_value QDRANT__SERVICE__API_KEY)" ]; then
+		printf '║   (if that is 1.32.2 or older, first delete the QDRANT__SERVICE__API_KEY line\n'
+		printf '║   from server/.env: it cannot use a Qdrant password and would not start)\n'
+	fi
 	printf '║   cd %s && UM_IMAGE=%s docker compose up -d\n' "$_UM_SCRIPT_DIR_Q" "$_UPG_ROLLBACK_REF"
 	cat <<'EOF'
 ╚═════════════════════════════════════════════════════════════════════╝
@@ -2146,6 +2236,20 @@ else
 			warn "Could not run the config check (exit $_UM_ENVCHECK_RC); starting anyway — the health check below still guards it." ;;
 	esac
 
+	_UM_TAKES_KEY=0
+	_um_image_takes_qdrant_key "$_UM_ENVCHECK_RC" || _UM_TAKES_KEY=$?
+	if [ -n "$(_um_env_file_value QDRANT__SERVICE__API_KEY)" ]; then
+		[ "$_UM_TAKES_KEY" -ne 1 ] || fail "This server version cannot sign in to Qdrant with the password in $ENV_FILE, so it would not start.
+  It was NOT started, and a server already running is untouched.
+  To run this version, delete the QDRANT__SERVICE__API_KEY line from $ENV_FILE and re-run."
+	elif [ "$_UM_TAKES_KEY" -eq 0 ] && _um_next_start_is_same_image && _um_new_qdrant_key; then
+		if _um_save_qdrant_key; then
+			ok "Qdrant has a password: QDRANT__SERVICE__API_KEY in $ENV_FILE."
+		else
+			unset QDRANT__SERVICE__API_KEY
+		fi
+	fi
+
 	# `up` brings the relay back where its profile is on. On its own it would leave
 	# an old one running when the profile was turned off, or when only
 	# bin/ollama-relay.mjs changed, which is mounted.
@@ -2182,6 +2286,7 @@ fi
 if [ "${UM_SKIP_DOCKER:-0}" -ne 1 ]; then
 	HEALTH=$(curl -sf "$ENDPOINT")
 	ok "Server is healthy: $HEALTH"
+	[ -n "$(_um_env_file_value QDRANT__SERVICE__API_KEY)" ] || warn "$_UM_NO_QDRANT_KEY"
 fi
 
 # ─── v0.6 → v0.5 post-install delta summary (spec §4.2, round-8 fix) ────────

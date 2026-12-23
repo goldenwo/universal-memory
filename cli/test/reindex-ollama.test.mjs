@@ -54,6 +54,24 @@ test('runReindex to an Ollama model: the rebuilt collection and the checkpoint t
   assert.equal([...rebuilt.points.values()].filter((p) => p.payload.id === 'seed-1').length, 1);
 });
 
+test('runReindex signs in to a Qdrant that has a password, on every request', async (t) => {
+  const qdrant = fakeQdrant({ password: 'a-password' });
+  qdrant.collections.set('memories', { size: 768, points: new Map() });
+  const w = workdir();
+  const network = useFakeNetwork(t, {
+    ollama: fakeOllama({ models }), qdrant,
+    env: { UM_EMBEDDING_MODEL: 'all-minilm', QDRANT__SERVICE__API_KEY: 'a-password' },
+  });
+  try {
+    await runReindex({ ...w.opts, env: process.env });
+  } finally {
+    network.restore();
+  }
+  assert.equal(w.checkpoint().phase_completed, 7);
+  assert.ok(network.passwords.length > 10, `only ${network.passwords.length} requests reached Qdrant`);
+  assert.deepEqual([...new Set(network.passwords)], ['a-password']);
+});
+
 // The command the server's refusal prints reads server/.env, where the installer names Ollama as the
 // container reaches it. Outside a container that name is unknown, or misses an Ollama on 127.0.0.1.
 test('the reindex command looks for an Ollama on this machine at localhost', async (t) => {

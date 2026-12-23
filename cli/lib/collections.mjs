@@ -47,11 +47,11 @@ const reasonOf = (err) => err?.data?.status?.error ?? err?.message ?? String(err
 /**
  * The part of a mem0 Memory that UM's own read and write paths use: where the collection is.
  *
- * @param {{ host: string, port: number }} server
+ * @param {{ host: string, port: number, headers?: object }} server - From qdrantConnection().
  * @param {string} collectionName
  */
-export const memoryAt = ({ host, port }, collectionName) =>
-  ({ config: { vectorStore: { config: { host, port, collectionName } } } });
+export const memoryAt = (server, collectionName) =>
+  ({ config: { vectorStore: { config: { ...server, collectionName } } } });
 
 /**
  * @param {object} client - A `@qdrant/js-client-rest` client.

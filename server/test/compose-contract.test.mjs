@@ -105,8 +105,19 @@ test('compose contract: the bundled qdrant sends no usage statistics', () => {
 });
 
 test('compose contract: the bundled qdrant does not let other websites read memories', () => {
-  // Qdrant's default sends the allow header to any origin, and the store has no password.
+  // Qdrant's default sends the allow header to any origin, and an install can be without a password.
   assert.equal(compose?.services?.qdrant?.environment?.QDRANT__SERVICE__ENABLE_CORS, 'false');
+});
+
+test('compose contract: qdrant and the server take the same password, and none when .env has none', () => {
+  // A key without a value: compose fills it from the shell or .env, and leaves the variable out when
+  // neither has it. Any default (`${...:-}`) would set it to nothing, and Qdrant refuses everyone on
+  // an empty key.
+  for (const service of ['qdrant', 'memory-server']) {
+    const env = compose?.services?.[service]?.environment ?? {};
+    assert.ok(Object.hasOwn(env, 'QDRANT__SERVICE__API_KEY'), `${service} does not get the password`);
+    assert.equal(env.QDRANT__SERVICE__API_KEY, null, `${service}: write the name with no value`);
+  }
 });
 
 test('compose contract: qdrant stays on the version line that converts older stores', () => {
