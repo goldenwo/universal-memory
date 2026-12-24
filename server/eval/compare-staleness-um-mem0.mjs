@@ -81,6 +81,7 @@ async function main() {
   if (!process.env.OPENAI_API_KEY) { console.error('[staleness-compare] OPENAI_API_KEY not set — run: node --env-file=.env eval/compare-staleness-um-mem0.mjs'); process.exit(2); }
 
   const { Memory } = await import('../lib/mem0.mjs');
+  const { wrapMem0Read } = await import('../lib/mem0-read.mjs');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
   const { detectContradictionsInBatch } = await import('../lib/contradiction-batch.mjs');
@@ -97,7 +98,7 @@ async function main() {
     vectorStore: vectorStore(collectionName),
   });
   const ensure = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch (e) { if (e?.status !== 404) throw e; } await client.createCollection(c, { vectors: { size: VECTOR_DIM, distance: 'Cosine' } }); };
-  const drop = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch { /* ignore */ } };
+  const drop = async (c) => { assertScratchSafe(c); for (const name of [c, `${c}_entities`]) { try { await client.deleteCollection(name); } catch { /* ignore */ } } }; // mem0's add() makes the second one
 
   const fixturePath = fileURLToPath(new URL('./staleness-set.jsonl', import.meta.url));
   const rows = await loadFixtureJsonl(fixturePath);
@@ -114,7 +115,8 @@ async function main() {
 
       // --- UM arm: full pipeline, real supersession (in-band OR session-end detector) ---
       await ensure(umCol); created.add(umCol);
-      const umMem = makeMem(umCol);
+      const umMem = wrapMem0Read(makeMem(umCol)); // as the server does; the mem0 arm stays bare
+      await umMem.getAll({ filters: { user_id: EVAL_USER }, topK: 1 }); // waits for mem0's start-up, which would make umCol again after drop()
       const o = await umAdd({ memory: umMem, text: row.original_fact, userId: EVAL_USER, infer: false, surface: 'eval', metadata: { lane: row.lane }, _qdrantClient: client });
       const u = await umAdd({ memory: umMem, text: row.updated_fact, userId: EVAL_USER, infer: false, surface: 'eval', metadata: { lane: row.lane }, _qdrantClient: client });
       const updatedEvent = u.results?.[0]?.event; // ADD | SUPERSEDED_INBAND | DEDUP_MERGED

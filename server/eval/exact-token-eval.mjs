@@ -350,17 +350,18 @@ async function main() {
 
     // ── arms ──
     const { Memory } = await import('../lib/mem0.mjs');
+    const { wrapMem0Read } = await import('../lib/mem0-read.mjs');
     const { getEmbedderConfig } = await import('../lib/embed.mjs');
     const { getFactsLlmConfig } = await import('../lib/facts.mjs');
     process.env.MEM0_USER_ID = 'golden';
     process.env.UM_TEMPORAL_DECAY = 'false';
     process.env.UM_BOUNCER_ENABLED = 'false';
     const { doSearch } = await import('../mem0-mcp-http.mjs');
-    const memory = new Memory({
+    const memory = wrapMem0Read(new Memory({ // as the server does
       embedder: getEmbedderConfig(process.env),
       llm: getFactsLlmConfig(process.env),
       vectorStore: vectorStore(collection),
-    });
+    }));
 
     // Pipeline health BEFORE scoring — a broken pipeline must fail loudly, not read as "no gap".
     const probe = await verbatimProbe(doSearch, memory, points);

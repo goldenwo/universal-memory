@@ -55,13 +55,14 @@ function parseArgs(argv) {
 
 async function makeMemory(vectorStore) {
   const { Memory } = await import('../lib/mem0.mjs');
+  const { wrapMem0Read } = await import('../lib/mem0-read.mjs');
   const { getEmbedderConfig } = await import('../lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../lib/facts.mjs');
-  return new Memory({
+  return wrapMem0Read(new Memory({ // as the server does
     embedder: getEmbedderConfig(process.env),
     llm: getFactsLlmConfig(process.env),
     vectorStore,
-  });
+  }));
 }
 
 const countMemories = (client) => client.count('memories', { exact: true }).then((r) => r.count).catch(() => null);

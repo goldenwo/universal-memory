@@ -81,6 +81,7 @@ async function main() {
   if (!process.env.OPENAI_API_KEY) { console.error('[bridge-recall] OPENAI_API_KEY not set — run: node --env-file=.env eval/compare-bridge-recall.mjs'); process.exit(2); }
 
   const { Memory } = await import('../lib/mem0.mjs');
+  const { wrapMem0Read } = await import('../lib/mem0-read.mjs');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
   const { getEmbedderConfig } = await import('../lib/embed.mjs');
@@ -104,7 +105,7 @@ async function main() {
   let bridge;
   try {
     await ensure(col);
-    const mem = makeMem(col);
+    const mem = wrapMem0Read(makeMem(col)); // as the server does
     // Seed via the REAL bridge translation + the REAL reindex umAdd call.
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];

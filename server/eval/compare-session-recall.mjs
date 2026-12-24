@@ -64,6 +64,7 @@ async function main() {
   if (!process.env.OPENAI_API_KEY) { console.error('[session-recall] OPENAI_API_KEY not set — run: node --env-file=.env eval/compare-session-recall.mjs'); process.exit(2); }
 
   const { Memory } = await import('../lib/mem0.mjs');
+  const { wrapMem0Read } = await import('../lib/mem0-read.mjs');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
   const { getEmbedderConfig } = await import('../lib/embed.mjs');
@@ -79,7 +80,7 @@ async function main() {
     vectorStore: vectorStore(collectionName),
   });
   const ensure = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch (e) { if (e?.status !== 404) throw e; } await client.createCollection(c, { vectors: { size: VECTOR_DIM, distance: 'Cosine' } }); };
-  const drop = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch { /* ignore */ } };
+  const drop = async (c) => { assertScratchSafe(c); for (const name of [c, `${c}_entities`]) { try { await client.deleteCollection(name); } catch { /* ignore */ } } }; // mem0's add() makes the second one
 
   const fixturePath = fileURLToPath(new URL('./session-recall-set.jsonl', import.meta.url));
   const rows = await loadFixtureJsonl(fixturePath);
@@ -89,7 +90,7 @@ async function main() {
   try {
     // --- UM arm ---
     await ensure(umCol);
-    const umMem = makeMem(umCol);
+    const umMem = wrapMem0Read(makeMem(umCol)); // as the server does; the mem0 arm stays bare
     for (const r of rows) await umAdd({ memory: umMem, text: r.session_summary, userId: EVAL_USER, infer: false, surface: 'eval', metadata: { lane: r.lane }, _qdrantClient: client });
     const umPer = [];
     for (const r of rows) {

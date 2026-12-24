@@ -110,6 +110,7 @@ async function main() {
   const { armsUm } = parseArms(process.argv);
 
   const { Memory } = await import('../lib/mem0.mjs');
+  const { wrapMem0Read } = await import('../lib/mem0-read.mjs');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
   const { detectContradictionsInBatch } = await import('../lib/contradiction-batch.mjs');
@@ -126,7 +127,7 @@ async function main() {
     vectorStore: vectorStore(collectionName),
   });
   const ensure = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch (e) { if (e?.status !== 404) throw e; } await client.createCollection(c, { vectors: { size: VECTOR_DIM, distance: 'Cosine' } }); };
-  const drop = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch { /* ignore */ } };
+  const drop = async (c) => { assertScratchSafe(c); for (const name of [c, `${c}_entities`]) { try { await client.deleteCollection(name); } catch { /* ignore */ } } }; // mem0's add() makes the second one
 
   const fixturePath = fileURLToPath(new URL('./rot-set.jsonl', import.meta.url));
   const rows = await loadFixtureJsonl(fixturePath);
@@ -141,7 +142,8 @@ async function main() {
   async function umChain(row, idx) {
     const col = `${SCRATCH_PREFIX}um_${rid}_${idx}`;
     await ensure(col); created.add(col);
-    const mem = makeMem(col);
+    const mem = wrapMem0Read(makeMem(col)); // as the server does; the mem0 arm stays bare
+    await mem.getAll({ filters: { user_id: EVAL_USER }, topK: 1 }); // waits for mem0's start-up, which would make col again after drop()
     const ids = [];                 // factIdx → qdrant point id
     const perCycle = [];            // {cycle, event, firedPath, fired, confidence|null}
     const snapshots = [];           // {depth, pointStatuses, staleSurvivors, latestCurrent, retrieval}
