@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { loadFixtureJsonl } from './memory-quality-eval.mjs';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 const EVAL_USER = 'um-stale3-eval';
 const VECTOR_DIM = 1536;
@@ -65,7 +66,6 @@ async function main() {
   if (!process.env.OPENAI_API_KEY) { console.error('[staleness-3way] OPENAI_API_KEY not set — run: node --env-file=.env eval/compare-staleness-3way.mjs'); process.exit(2); }
 
   const { Memory } = await import('../lib/mem0.mjs');
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
   const { detectContradictionsInBatch } = await import('../lib/contradiction-batch.mjs');
@@ -73,14 +73,12 @@ async function main() {
   const { getEmbedderConfig } = await import('../lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../lib/facts.mjs');
 
-  const host = process.env.QDRANT_HOST ?? 'localhost';
-  const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-  const client = new QdrantClient({ host, port });
+  const { client, vectorStore } = await connectQdrant();
   const rid = `${process.pid}`;
   const makeMem = (collectionName) => new Memory({
     embedder: getEmbedderConfig(process.env),
     llm: getFactsLlmConfig(process.env),
-    vectorStore: { provider: 'qdrant', config: { host, port, collectionName } },
+    vectorStore: vectorStore(collectionName),
   });
   const ensure = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch (e) { if (e?.status !== 404) throw e; } await client.createCollection(c, { vectors: { size: VECTOR_DIM, distance: 'Cosine' } }); };
   const drop = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch { /* ignore */ } };

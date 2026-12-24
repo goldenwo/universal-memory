@@ -41,6 +41,7 @@ import {
   survivorIdentityViolations, resurrectionScan, aggregateRotByDepth,
   gapByDepth, rungValidity, judgeConfidenceByCycle, formatRotSweep, calibrationBand,
 } from './lib/rot.mjs';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 const EVAL_USER = 'um-rot-cmp-eval';
 const VECTOR_DIM = 1536;                  // text-embedding-3-small
@@ -109,7 +110,6 @@ async function main() {
   const { armsUm } = parseArms(process.argv);
 
   const { Memory } = await import('../lib/mem0.mjs');
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
   const { detectContradictionsInBatch } = await import('../lib/contradiction-batch.mjs');
@@ -117,15 +117,13 @@ async function main() {
   const { getEmbedderConfig } = await import('../lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../lib/facts.mjs');
 
-  const host = process.env.QDRANT_HOST ?? 'localhost';
-  const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-  const client = new QdrantClient({ host, port });
+  const { client, vectorStore } = await connectQdrant();
   const rid = `${process.pid}`;
 
   const makeMem = (collectionName) => new Memory({
     embedder: getEmbedderConfig(process.env),
     llm: getFactsLlmConfig(process.env),
-    vectorStore: { provider: 'qdrant', config: { host, port, collectionName } },
+    vectorStore: vectorStore(collectionName),
   });
   const ensure = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch (e) { if (e?.status !== 404) throw e; } await client.createCollection(c, { vectors: { size: VECTOR_DIM, distance: 'Cosine' } }); };
   const drop = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch { /* ignore */ } };

@@ -18,6 +18,7 @@ import { searchConfig, umGetAll, wrapMem0Read } from '../lib/mem0-read.mjs';
 import { umAdd } from '../lib/add.mjs';
 import { getEmbedderConfig } from '../lib/embed.mjs';
 import { getFactsLlmConfig } from '../lib/facts.mjs';
+import { qdrantConnection, qdrantStoreConfig } from '../lib/qdrant-connection.mjs';
 
 const SKIP = !process.env.UM_LIVE_TESTS;
 
@@ -26,8 +27,8 @@ const SKIP = !process.env.UM_LIVE_TESTS;
 // lazy-create on getAll (returns 404), and umAdd bypasses mem0's write
 // path (which is what would trigger create). In production, the boot
 // guard calls readStamp → ensures collection BEFORE any umAdd.
-async function ensureCollection({ host, port, name, dim }) {
-  const client = new QdrantClient({ host, port, checkCompatibility: false });
+async function ensureCollection({ name, dim }) {
+  const client = new QdrantClient({ ...qdrantConnection(), checkCompatibility: false });
   try {
     await client.getCollection(name);
   } catch (e) {
@@ -56,11 +57,7 @@ test('umAdd write → mem0.getAll round-trip (payload schema verifier)', { skip:
     llm: getFactsLlmConfig(env),
     vectorStore: {
       provider: 'qdrant',
-      config: {
-        host: process.env.QDRANT_HOST ?? 'localhost',
-        port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
-        collectionName: process.env.QDRANT_COLLECTION ?? 'memories',
-      },
+      config: await qdrantStoreConfig(process.env, process.env.QDRANT_COLLECTION ?? 'memories'),
     },
   }));
   const userId = `g2-roundtrip-${Date.now()}`;
@@ -70,8 +67,6 @@ test('umAdd write → mem0.getAll round-trip (payload schema verifier)', { skip:
   //    invariant via direct qdrant client (umAdd bypasses mem0 for writes
   //    so it can't trigger mem0's lazy collection-create on its own).
   await ensureCollection({
-    host: process.env.QDRANT_HOST ?? 'localhost',
-    port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
     name: memory.config.vectorStore.config.collectionName,
     dim: 1536,
   });
@@ -100,11 +95,7 @@ test('umAdd write → mem0.getAll round-trip (payload schema verifier)', { skip:
   assert.ok(found.length >= 1, 'mem0.search returned 0 — payload "data" field name may have drifted');
 
   // 4. Spot-check payload field names directly via qdrant client (read-side proof).
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
-  const qdrant = new QdrantClient({
-    host: process.env.QDRANT_HOST ?? 'localhost',
-    port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
-  });
+  const qdrant = new QdrantClient(qdrantConnection());
   const scroll = await qdrant.scroll(memory.config.vectorStore.config.collectionName, {
     filter: { must: [{ key: 'userId', match: { value: userId } }] },
     limit: 5,
@@ -135,19 +126,13 @@ test('umAdd writeStamp → mem0.getAll DE5 roundtrip', { skip: SKIP }, async () 
     llm: getFactsLlmConfig(env),
     vectorStore: {
       provider: 'qdrant',
-      config: {
-        host: process.env.QDRANT_HOST ?? 'localhost',
-        port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
-        collectionName: process.env.QDRANT_COLLECTION ?? 'memories',
-      },
+      config: await qdrantStoreConfig(process.env, process.env.QDRANT_COLLECTION ?? 'memories'),
     },
   }));
   const collection = memory.config.vectorStore.config.collectionName;
   // Same pre-create as the first test (production: boot guard ensures it
   // via readStamp before writeStamp).
   await ensureCollection({
-    host: process.env.QDRANT_HOST ?? 'localhost',
-    port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
     name: collection,
     dim: 1536,
   });
@@ -173,18 +158,12 @@ test('L1: D1 end-to-end identical-write — write A twice → ONE qdrant point w
       llm: getFactsLlmConfig(env),
       vectorStore: {
         provider: 'qdrant',
-        config: {
-          host: process.env.QDRANT_HOST ?? 'localhost',
-          port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
-          collectionName: process.env.QDRANT_COLLECTION ?? 'memories',
-        },
+        config: await qdrantStoreConfig(process.env, process.env.QDRANT_COLLECTION ?? 'memories'),
       },
     }));
     const userId = `d1-l1-${Date.now()}`;
     const collection = memory.config.vectorStore.config.collectionName;
     await ensureCollection({
-      host: process.env.QDRANT_HOST ?? 'localhost',
-      port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
       name: collection,
       dim: 1536,
     });
@@ -215,10 +194,7 @@ test('L1: D1 end-to-end identical-write — write A twice → ONE qdrant point w
     assert.equal(r2.results[0].id, r1Id, 'merge target must be the first-write point');
 
     // 3. Read back via qdrant scroll — ONE point with surfaces+projects extended.
-    const qdrant = new QdrantClient({
-      host: process.env.QDRANT_HOST ?? 'localhost',
-      port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
-    });
+    const qdrant = new QdrantClient(qdrantConnection());
     const scroll = await qdrant.scroll(collection, {
       filter: { must: [{ key: 'userId', match: { value: userId } }] },
       limit: 10,
@@ -253,18 +229,12 @@ test('L2: D1 end-to-end embedding-near-miss — high-similarity but not exact te
       llm: getFactsLlmConfig(env),
       vectorStore: {
         provider: 'qdrant',
-        config: {
-          host: process.env.QDRANT_HOST ?? 'localhost',
-          port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
-          collectionName: process.env.QDRANT_COLLECTION ?? 'memories',
-        },
+        config: await qdrantStoreConfig(process.env, process.env.QDRANT_COLLECTION ?? 'memories'),
       },
     }));
     const userId = `d1-l2-${Date.now()}`;
     const collection = memory.config.vectorStore.config.collectionName;
     await ensureCollection({
-      host: process.env.QDRANT_HOST ?? 'localhost',
-      port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
       name: collection,
       dim: 1536,
     });
@@ -295,10 +265,7 @@ test('L2: D1 end-to-end embedding-near-miss — high-similarity but not exact te
     assert.equal(r2.results[0].id, r1Id);
 
     // Cleanup.
-    const qdrant = new QdrantClient({
-      host: process.env.QDRANT_HOST ?? 'localhost',
-      port: parseInt(process.env.QDRANT_PORT ?? '6333', 10),
-    });
+    const qdrant = new QdrantClient(qdrantConnection());
     await qdrant.delete(collection, { points: [r1Id] });
   } finally {
     if (prevDedup === undefined) delete process.env.UM_DEDUP_ENABLED;
