@@ -289,12 +289,14 @@ _resolved_host_port() {
 # tolerates the first two deaths. `depends_on` does not wait for readiness, so
 # a memory-server that starts before qdrant is accepting connections can
 # legitimately die once and come up fine on the retry — treating that first
-# exit as a crash-loop would fail a start that was about to succeed. `up -d`
-# recreates the container, so the count starts at 0 here. Docker's restart
-# backoff is short early on, so a genuine crash-loop still trips this within
-# seconds.
+# exit as a crash-loop would fail a start that was about to succeed. Only deaths
+# from here on count: `up -d` leaves a container alone when nothing about it
+# changed, with the count it has from a time when it could not reach qdrant.
+# Docker's restart backoff is short early on, so a genuine crash-loop still
+# trips this within seconds. Only one that such a container was in before runs
+# into the clock instead: by then its backoff is a minute.
 _um_poll_health() {
-	local _url="$1" _attempts="$2" _i _cid _restarts
+	local _url="$1" _attempts="$2" _i _cid _restarts _before=""
 	for _i in $(seq 1 "$_attempts"); do
 		if curl -sf --max-time 3 "$_url" >/dev/null 2>&1; then
 			return 0
@@ -302,8 +304,9 @@ _um_poll_health() {
 		_cid=$(_compose ps -q memory-server 2>/dev/null | head -1 || true)
 		if [ -n "$_cid" ]; then
 			_restarts=$(docker inspect -f '{{.RestartCount}}' "$_cid" 2>/dev/null || true)
-			if [[ "$_restarts" =~ ^[0-9]+$ ]] && [ "$_restarts" -ge 3 ]; then
-				return 2
+			if [[ "$_restarts" =~ ^[0-9]+$ ]]; then
+				_before=${_before:-$_restarts}
+				if [ "$((_restarts - _before))" -ge 3 ]; then return 2; fi
 			fi
 		fi
 		if [ "$_i" -lt "$_attempts" ]; then sleep 2; fi
@@ -370,6 +373,76 @@ _um_service_image() {
 		/^  [a-zA-Z]/      { f = 0 }
 		f && /^    image:/ { gsub(/^"|"$/, "", $2); print $2; exit }
 	' || true
+}
+
+# Fetches the images of Qdrant and its converter. Before anything is stopped: a download that
+# fails later leaves less to go back to. Only when missing: an override file may name an image
+# that was built here. On failure returns 1, with the image's name in _UM_MISSING_IMAGE.
+_um_fetch_qdrant_images() {
+	local service
+	for service in qdrant qdrant-converter; do
+		_UM_MISSING_IMAGE=$(_um_service_image "$service")
+		if [ -n "$_UM_MISSING_IMAGE" ] && ! docker image inspect "$_UM_MISSING_IMAGE" >/dev/null 2>&1; then
+			_compose pull "$service" 2>&1 | sed 's/^/[compose] /' || return 1
+		fi
+	done
+}
+
+# Passes its input on, and shows the lines of bin/qdrant-start.sh on file 3 as they come. It
+# outlives a Ctrl-C, so that compose can write until its container has stopped.
+_um_show_convert() {
+	local line
+	trap '' INT TERM
+	while IFS= read -r line; do
+		if [[ "$line" == "[qdrant-start]"* ]]; then printf '[qdrant]%s\n' "${line#*]}" >&3; fi
+		printf '%s\n' "$line"
+	done
+}
+
+# A memory store that Qdrant 1.17 or older wrote is converted when the new qdrant container
+# starts (bin/qdrant-start.sh). This has it done before any container is replaced: the health
+# polls allow 3 minutes and a slow disk can need more, and if it fails, the old Qdrant is still
+# there. The script is named here because an override file can give that container another
+# entrypoint. `true` is what it runs after the conversion, in place of Qdrant. The two slashes
+# are for Git Bash, which puts its own folder in front of a path with one.
+# Returns 1 if it failed and the old Qdrant runs, 2 if it failed and none does.
+_um_convert_store() {
+	local id about="" cid="" running="" image="" entrypoint="" top="" out rc=0
+	# Also a stopped one: an interrupted run leaves it so. Not one that `compose run` made.
+	for id in $(_compose ps -aq qdrant 2>/dev/null || true); do
+		about=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}} {{.State.Running}} {{.Config.Image}} {{.Config.Entrypoint}}' "$id" 2>/dev/null || true)
+		if [[ "$about" == "False "* ]]; then cid=$id; read -r _ running image entrypoint <<<"$about"; fi
+	done
+	# Nothing to do if it is a container like the one that comes. The image does not tell that
+	# alone: one from an override file stays while the rest of the container changes.
+	if [ -n "$cid" ] && [ "$image" = "$(_um_service_image qdrant)" ] && [[ "$entrypoint" == *qdrant-start.sh* ]]; then
+		if top=$(docker top "$cid" 2>/dev/null) && [[ "$top" != *qdrant-start.sh* ]]; then return 0; fi
+		cid=""   # Not started yet: it is still converting, or cannot. There is no older one.
+	fi
+	trap 'printf "\n%s\n" "Interrupted while the memory store was being checked. No memories are lost, but Qdrant may be stopped now. To finish, run this again. Do not start Qdrant in another way before that." >&2; exit 130' INT TERM
+
+	# First only read the script, while the old Qdrant still runs: can the new container start
+	# at all? Then stop the old one, because the store must not change while it is copied.
+	if ! out=$(_compose run --rm -T --entrypoint bash qdrant -n //qdrant-start.sh 2>&1 && _compose stop qdrant 2>&1); then
+		trap 'exit 130' INT TERM
+		printf '%s\n' "$out" | tail -n 50 | sed 's/^/[qdrant] /' >&2
+		if [ -n "$cid" ] && [ "$running" = true ] && docker start "$cid" >/dev/null 2>&1; then return 1; fi
+		return 2
+	fi
+	{
+		out=$(_compose run --rm -T --entrypoint bash qdrant //qdrant-start.sh //qdrant-converter true 2>&1 | _um_show_convert)
+	} 3>&1 || rc=$?
+	trap 'exit 130' INT TERM
+	# An older Qdrant shows a converted store as empty and writes over it. So after a conversion
+	# its container goes, before anything can start it, and after a failure it only comes back
+	# when the store is certainly still the old one.
+	if [ "$rc" -eq 0 ]; then
+		[ -z "$cid" ] || docker rm "$cid" >/dev/null 2>&1 || true
+		return 0
+	fi
+	printf '%s\n' "$out" | tail -n 50 | sed 's/^/[qdrant] /' >&2
+	if [ -n "$cid" ] && [[ "$out" == *"The memory store was not changed"* ]] && docker start "$cid" >/dev/null 2>&1; then return 1; fi
+	return 2
 }
 
 # Will the next start run the image this run starts? Not when the version came with
@@ -995,14 +1068,8 @@ if [ "${1:-}" = "--upgrade" ]; then
 			|| _ufail "Pull failed. The running server was NOT touched and is still serving.
   Confirm the tag exists: $_UPG_IMAGE"
 	fi
-	# A new checkout can bring a new Qdrant image. Left to `up -d`, a failed
-	# download would come after the swap began, and the rollback needs it too.
-	# Only when missing: an override may name an image that was built here.
-	_UPG_QDRANT_IMAGE=$(_um_service_image qdrant)
-	if [ -n "$_UPG_QDRANT_IMAGE" ] && ! docker image inspect "$_UPG_QDRANT_IMAGE" >/dev/null 2>&1; then
-		_compose pull qdrant 2>&1 | sed 's/^/[compose] /' \
-			|| _ufail "Could not fetch $_UPG_QDRANT_IMAGE. The running server was NOT touched and is still serving."
-	fi
+	_um_fetch_qdrant_images \
+		|| _ufail "Could not fetch $_UM_MISSING_IMAGE. The running server was NOT touched and is still serving."
 
 	# ── Step 3/5: PRE-FLIGHT (the load-bearing step) ─────────────────────────
 	echo ""
@@ -1072,9 +1139,21 @@ if [ "${1:-}" = "--upgrade" ]; then
 	# ── Step 4/5: swap ───────────────────────────────────────────────────────
 	echo ""
 	echo "[upgrade] Step 4/5 — swapping the container (compose owns ports/mounts/network)..."
+	_um_ensure_history_dir
+	_uinfo "Checking the memory store. If the new Qdrant needs it converted, that takes seconds, on a slow disk minutes."
+	_UPG_CONVERT_RC=0
+	_um_convert_store || _UPG_CONVERT_RC=$?
+	case "$_UPG_CONVERT_RC" in
+		0) ;;
+		1) _ufail "The new Qdrant could not be prepared; the lines above say why.
+  NOTHING WAS SWAPPED. The store was not changed, and your server and the Qdrant it had are running." ;;
+		*) _ufail "The new Qdrant could not be prepared; the lines above say why.
+  The server was not swapped, but no Qdrant is running, so it cannot reach the memories. None are lost.
+  Do not start Qdrant in another way. Fix the cause and re-run: bash server/install.sh --upgrade${_UPG_VERSION:+ $_UPG_VERSION}" ;;
+	esac
 	_UPG_SWAPPED=1
 	_UPG_SWAP_RC=0
-	_um_ensure_history_dir
+	trap _upg_on_interrupt INT TERM
 	_compose up -d 2>&1 | sed 's/^/[compose] /' || _UPG_SWAP_RC=$?
 
 	# ── Step 5/5: health-verify, else auto-rollback ──────────────────────────
@@ -1120,7 +1199,7 @@ if [ "${1:-}" = "--upgrade" ]; then
 		echo "[upgrade] AUTO-ROLLBACK — restoring the image that was running..."
 		_uwarn "Restoring ${_UPG_ROLLBACK_TAG:-previous image} as $_UPG_ROLLBACK_REF"
 		_uwarn "Only the server goes back. Qdrant keeps the version of this checkout, so do not start an older"
-		_uwarn "checkout before reading 'Crossing v1.32.2' in README.md: it can overwrite memories."
+		_uwarn "checkout before reading 'Crossing v1.33.0' in README.md: it can overwrite memories."
 		# Shell env beats .env for compose interpolation, so exporting UM_IMAGE
 		# overrides the `image:` line for this recreate. Exported (not an
 		# inline VAR=x prefix) because assignment-prefixes on shell FUNCTIONS
@@ -2249,6 +2328,19 @@ else
 			unset QDRANT__SERVICE__API_KEY
 		fi
 	fi
+
+	_um_fetch_qdrant_images \
+		|| fail "Could not fetch $_UM_MISSING_IMAGE. Nothing was started, and a server already running is untouched."
+	info "Checking the memory store. If the new Qdrant needs it converted, that takes seconds, on a slow disk minutes."
+	_UM_CONVERT_RC=0
+	_um_convert_store || _UM_CONVERT_RC=$?
+	case "$_UM_CONVERT_RC" in
+		0) ;;
+		1) fail "The new Qdrant could not be prepared; the lines above say why.
+  The store was not changed, and the Qdrant you had is running." ;;
+		*) fail "The new Qdrant could not be prepared; the lines above say why. No Qdrant is running now. No memories are lost.
+  Do not start one in another way. Fix the cause and re-run." ;;
+	esac
 
 	# `up` brings the relay back where its profile is on. On its own it would leave
 	# an old one running when the profile was turned off, or when only

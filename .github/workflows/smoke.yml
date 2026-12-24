@@ -34,8 +34,8 @@ jobs:
       - id: check
         run: echo "has_secret=${{ secrets.OPENAI_API_KEY != '' }}" >> "$GITHUB_OUTPUT"
 
-  # Offline dependency + patch integrity gate. Runs on EVERY PR, with no
-  # secrets required.
+  # Dependency + patch integrity gate, and the upgrade of an old memory store in
+  # real containers. Runs on EVERY PR, with no secrets required.
   #
   # WHY THIS EXISTS. The `smoke` job below owns the unit suite, the
   # patch-package apply AND the mem0ai source-hash verify — and it gates on
@@ -55,7 +55,7 @@ jobs:
   deps-guard:
     name: deps + patch integrity
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -123,6 +123,17 @@ jobs:
       - name: Unit suite
         working-directory: server
         run: node --test test/*.test.mjs test/lint/*.test.mjs test/provider/*.test.mjs test/red-controls/*.test.mjs ../cli/test/*.test.mjs
+
+      # Real containers: a memory store from Qdrant 1.13.0, opened through docker-compose.yml.
+      - name: Upgrade of an old memory store
+        working-directory: server
+        # These tests skip themselves without the variable below, and skipped is green.
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap test/qdrant-upgrade.integration.test.mjs | tee "$RUNNER_TEMP/upgrade.tap"
+          grep -qx '# skipped 0' "$RUNNER_TEMP/upgrade.tap" || { echo "::error::the upgrade tests did not run"; exit 1; }
+        env:
+          UM_QDRANT_UPGRADE_INTEGRATION: '1'
 
   smoke:
     name: build + smoke
@@ -603,7 +614,7 @@ jobs:
           docker compose logs memory-server || true
           echo "::endgroup::"
           echo "::group::qdrant logs"
-          docker compose logs qdrant || true
+          docker compose logs qdrant-converter qdrant || true
           echo "::endgroup::"
 
       - name: Teardown

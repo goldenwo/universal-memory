@@ -120,18 +120,41 @@ test('compose contract: qdrant and the server take the same password, and none w
   }
 });
 
-test('compose contract: qdrant stays on the version line that converts older stores', () => {
-  // 1.18 and later open a store written by 1.13 (every install before this pin) as almost
-  // empty, report it healthy and log no error. Below 1.17.1 are CVE-2026-25628 and the
-  // snapshot path fix. docker-compose.yml has the measurements.
+test('compose contract: the bundled qdrant is one that old stores and the js client can use', () => {
+  // docker-compose.yml has the reasons. Raising it takes a run of qdrant-upgrade.integration.test.mjs.
   const image = compose?.services?.qdrant?.image;
   assert.match(image, /^qdrant\/qdrant:v1\.\d+\.\d+$/, 'write the image as qdrant/qdrant:v1.X.Y, so that this test can read its version');
-  const [, minor, patch] = image.match(/v1\.(\d+)\.(\d+)$/);
-  assert.equal(minor, '17', `${image}: moving off 1.17 loses the memories of installs that still hold 1.13 data`);
-  assert.ok(Number(patch) >= 1, `${image}: 1.17.0 does not have the snapshot path fix`);
+  const [, minor, patch] = image.match(/v1\.(\d+)\.(\d+)$/).map(Number);
+  assert.ok(minor > 19 || (minor === 19 && patch >= 2), `${image}: before 1.19.2 a power cut during a write can stop Qdrant from starting again`);
+  assert.ok(minor < 22, `${image}: from 1.22 the image has no shell, and bin/qdrant-start.sh needs one`);
 
   const nightly = YAML.parse(fs.readFileSync(path.join(SERVER_DIR, '../.github/workflows/nightly.yml'), 'utf8'));
   assert.equal(nightly.jobs['mq-quality-gate'].services.qdrant.image, image, 'nightly.yml must test the version we ship');
+});
+
+test('compose contract: a store from qdrant 1.17 or older is converted before the bundled qdrant opens it', () => {
+  // 1.18 and later open such a store (every install before v1.33.0 has one) as almost empty,
+  // report it healthy and log no error. 1.17 is the last version that converts it.
+  const { qdrant, 'qdrant-converter': converter } = compose.services;
+  assert.equal(converter?.image, 'qdrant/qdrant:v1.17.1', 'the converter must stay on the last version that reads the old format');
+  assert.equal(converter.profiles, undefined, 'a profile would leave it out of a plain `docker compose up -d`');
+  assert.equal(converter.restart, 'no');
+
+  const [shell, script, folder] = qdrant.entrypoint;
+  assert.equal(shell, 'bash');
+  assert.ok(qdrant.volumes.includes(`./bin/qdrant-start.sh:${script}:ro`), 'qdrant does not start through bin/qdrant-start.sh');
+  const [volume] = converter.volumes[0].split(':');
+  assert.ok(Object.hasOwn(compose.volumes, volume));
+  assert.ok(qdrant.volumes.includes(`${volume}:${folder}:ro`), 'qdrant does not see what the converter service leaves');
+  assert.equal(qdrant.depends_on?.['qdrant-converter']?.condition, 'service_completed_successfully', 'qdrant must wait until the program is there');
+
+  // install.sh names the script and the folder itself, for people whose override file replaces the entrypoint.
+  const install = fs.readFileSync(path.join(SERVER_DIR, 'install.sh'), 'utf8');
+  assert.ok(install.includes(`--entrypoint ${shell} qdrant /${script} /${folder} true`), 'install.sh converts in another way than the container');
+  // On Windows, Git Bash turns a path with one slash into C:/Program Files/Git/... for docker.exe.
+  for (const line of install.split('\n').filter((l) => /^[^#]*(_compose|docker) (run|exec) /.test(l))) {
+    assert.doesNotMatch(line, /\s\/\w/, 'a path in a container needs two slashes here');
+  }
 });
 
 // The Ollama relay (profile ollama-relay): on a native Linux engine the container cannot

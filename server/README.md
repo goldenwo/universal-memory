@@ -41,7 +41,7 @@ With a server newer than v1.32.2, also
 The wizard does that for you.
 
 To stop and remove: `docker compose down` (data persists in `./data/qdrant`).
-To fully reset: `docker compose down && rm -rf ./data/qdrant`.
+To fully reset: `docker compose down -v && rm -rf ./data/qdrant`.
 
 ## Data
 
@@ -173,9 +173,9 @@ including keys it does not manage, and its token; `[O]verwrite` drops tuned
 values and keys it does not manage.
 
 After a `git pull` this also starts the Qdrant version of the new checkout.
-Crossing v1.32.2 converts the memory store for good: read
-[this section](../README.md#crossing-v1322-the-memory-store-is-converted) first.
-It also [gives Qdrant a password](../README.md#crossing-v1322-qdrant-gets-a-password),
+Crossing v1.33.0 [converts the memory store](../README.md#crossing-v1330-the-memory-store-is-converted)
+and keeps the old one.
+Crossing v1.32.2 [gives Qdrant a password](../README.md#crossing-v1322-qdrant-gets-a-password),
 which you add yourself if you upgrade by hand.
 
 To upgrade by hand, check the configuration against the new image before you
