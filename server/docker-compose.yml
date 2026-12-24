@@ -3,7 +3,10 @@ name: universal-memory
 services:
   # Qdrant 1.17 for stores that 1.17 or older wrote. It never runs as a server: it
   # copies its program and libraries into a volume and exits. Before the qdrant
-  # service below starts, bin/qdrant-start.sh converts an old store with them.
+  # service below starts, bin/qdrant-start.sh converts an old store with them. It says
+  # so when they are missing, so a failed copy here stops only a store that needs them.
+  # Compose runs this on every `up`, also during a conversion: hence the `mv`, which
+  # puts whole files in place of those in use.
   #
   # Never drop this and never raise its version: 1.17 is the last one that reads the
   # old format, and people skip releases. Docker fetches the image on every install,
@@ -12,7 +15,13 @@ services:
     image: qdrant/qdrant:v1.17.1
     restart: "no"
     network_mode: none
-    entrypoint: ["sh", "-c", 'cp -L --remove-destination qdrant $$(ldd qdrant | grep -o "/[^ ]*") /qdrant-converter/']
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        mkdir -p /qdrant-converter/new &&
+        cp -L qdrant $$(ldd qdrant | grep -o "/[^ ]*") /qdrant-converter/new/ &&
+        mv -f /qdrant-converter/new/* /qdrant-converter/ || true
     volumes:
       - qdrant-converter:/qdrant-converter
 

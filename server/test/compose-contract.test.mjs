@@ -147,6 +147,14 @@ test('compose contract: a store from qdrant 1.17 or older is converted before th
   assert.ok(Object.hasOwn(compose.volumes, volume));
   assert.ok(qdrant.volumes.includes(`${volume}:${folder}:ro`), 'qdrant does not see what the converter service leaves');
   assert.equal(qdrant.depends_on?.['qdrant-converter']?.condition, 'service_completed_successfully', 'qdrant must wait until the program is there');
+
+  // install.sh names the script and the folder itself, for people whose override file replaces the entrypoint.
+  const install = fs.readFileSync(path.join(SERVER_DIR, 'install.sh'), 'utf8');
+  assert.ok(install.includes(`--entrypoint ${shell} qdrant /${script} /${folder} true`), 'install.sh converts in another way than the container');
+  // On Windows, Git Bash turns a path with one slash into C:/Program Files/Git/... for docker.exe.
+  for (const line of install.split('\n').filter((l) => /^[^#]*(_compose|docker) (run|exec) /.test(l))) {
+    assert.doesNotMatch(line, /\s\/\w/, 'a path in a container needs two slashes here');
+  }
 });
 
 // The Ollama relay (profile ollama-relay): on a native Linux engine the container cannot

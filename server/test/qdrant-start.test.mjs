@@ -72,6 +72,8 @@ const fs = require('node:fs'), path = require('node:path');
 if (process.argv[2] === '--version') process.exit('${does}' === 'does not run' ? 134 : 0);
 const seg = path.join(process.env.QDRANT__STORAGE__STORAGE_PATH, 'collections/${SEGMENT}'), index = path.join(seg, 'payload_index');
 fs.appendFileSync('${log}', 'ran 1.17 on ' + process.env.QDRANT__SERVICE__HOST + '\\n');
+fs.writeFileSync('${log}.pid', String(process.pid));
+if (!process.env.QDRANT__SERVICE__API_KEY || process.env.QDRANT__SERVICE__ENABLE_CORS !== 'false') { console.error('1.17 is open to others'); process.exit(3); }
 if ('${does}' === 'fails' || fs.existsSync(path.join(index, 'broken-map'))) { console.error('PANIC in 1.17'); process.exit(101); }
 if ('${does}' !== 'skips' && !process.env.QDRANT__STORAGE__RECOVERY_MODE) {
   fs.writeFileSync(path.join(seg, 'CURRENT'), 'MANIFEST-000006');
@@ -83,7 +85,7 @@ if ('${does}' !== 'skips' && !process.env.QDRANT__STORAGE__RECOVERY_MODE) {
 }
 if ('${does}' === 'hangs') setTimeout(() => process.exit(1), 3_000);
 else require('node:net').createServer((s) => s.destroy()).listen(Number(process.env.QDRANT__SERVICE__HTTP_PORT), process.env.QDRANT__SERVICE__HOST);
-if ('${does}' !== 'dies at once') process.on('SIGTERM', () => process.exit(0));
+if ('${does}' !== 'dies at once') process.on('SIGTERM', () => process.exit('${does}' === 'crashes at the end' ? 101 : 0));
 `;
 
 async function freePort() {
@@ -106,12 +108,13 @@ function container(files, { version = '1.19.2', official = true, does = 'convert
     program(at('converter/ld-linux-test.so.1'), '#!/bin/sh\nshift 2\nexec "$@"\n');
     program(at('converter/qdrant'), fake117(at('log'), does));
   }
-  if (does === 'has no room') program(at('path/df'), '#!/bin/sh\nprintf "Avail\\n0\\n"\n');
   program(at('path/sleep'), '#!/bin/sh\n[ "$1" != 60 ] || { echo "paused" >> "$TEST_LOG"; exit; }\nexec /bin/sleep 0.05\n');
   return {
     at,
     store: at('store'),
-    /** Starts it and waits for the end. `during` gets the process once 1.17 runs. */
+    /** Has `tool` do `first`, a line of shell with its arguments in "$@", before it does its work. */
+    before: (tool, first) => program(at(`path/${tool}`), `#!/bin/sh\n${first}\nPATH="\${PATH#*:}"\nexec ${tool} "$@"\n`),
+    /** Starts it and waits for the end. `during` gets the process once the log has a line. */
     async start({ env = {}, command = [], during, keepLog } = {}) {
       if (!keepLog) fs.rmSync(at('log'), { force: true });
       const run = spawn('bash', [SCRIPT, at('converter'), ...command], {
@@ -175,11 +178,18 @@ test('an own Qdrant that still reads the old format gets its store as it is', op
   }
 });
 
+test('an own Qdrant from 1.18 on, the first without the old format, gets it converted', options, async () => {
+  const c = container(OLD_STORE, { version: '1.18.0' });
+  assert.deepEqual((await c.start()).did, [...RUNS, 'by entrypoint.sh', 'started 1.18.0']);
+  assertConverted(c);
+});
+
 test('a Qdrant that does not tell its version does not get an old store', options, async () => {
   const c = container(OLD_STORE, { version: 'dev' });
   const run = await c.start();
   assert.notEqual(run.status, 0);
-  assert.deepEqual(run.did, []);
+  assert.deepEqual(run.did, ['paused']);
+  assert.match(run.said, /The memory store was not changed/);
   assert.deepEqual(filesOf(c.store), OLD_STORE);
 });
 
@@ -229,29 +239,113 @@ test('1.17 ending at once on the signal to stop is no failure', options, async (
 
 test('a conversion that fails leaves the store as it was and starts nothing', options, async () => {
   const [ran] = RUNS;
-  for (const [does, did] of [['fails', [ran]], ['skips', [ran, ran]], ['stuck', [ran, ran]], ['is missing', []], ['does not run', []], ['has no room', []]]) {
+  for (const [does, did, tools = {}] of [
+    ['fails', [ran]], ['crashes at the end', [ran]], ['skips', [ran, ran]], ['stuck', [ran, ran]],
+    ['is missing', []], ['does not run', []],
+    // Room for a copy, but not for what the conversion can add to it.
+    ['converts', [], { du: 'printf "1000\\tstore\\n"', df: 'printf "Avail\\n1400\\n"' }],
+    ['converts', [], { du: 'exit 1' }], ['converts', [], { df: 'printf "Avail\\n-\\n"' }],
+    ['converts', [ran, ran], { grep: 'exit 2' }], ['converts', [ran, ran], { sync: 'exit 1' }],
+  ]) {
     const c = container(OLD_STORE, { does });
-    // As a service it pauses, because Docker starts it again at once. install.sh gives a command.
-    for (const [command, pause] of [[[], ['paused']], [['touch', 'started'], []]]) {
+    for (const [tool, text] of Object.entries(tools)) program(c.at(`path/${tool}`), `#!/bin/sh\n${text}\n`);
+    const what = `1.17 ${does}, ${JSON.stringify(tools)}`;
+    // As a service it pauses, because Docker starts it again at once, also with a command from an
+    // override file. install.sh has it run `true`.
+    for (const [command, pause] of [[[], ['paused']], [['touch', 'started'], ['paused']], [['true'], []]]) {
       const run = await c.start({ command });
-      assert.notEqual(run.status, 0, does);
-      assert.deepEqual(run.did, [...did, ...pause], `1.17 ${does}: Qdrant must not open the old store`);
-      assert.equal(fs.existsSync(c.at('image/started')), false, does);
-      assert.match(run.said, /The memory store was not changed/, does); // install.sh looks for this
-      assert.deepEqual(filesOf(c.store), OLD_STORE, does);
+      assert.notEqual(run.status, 0, what);
+      assert.deepEqual(run.did, [...did, ...pause], `${what}: Qdrant must not open the old store`);
+      assert.equal(fs.existsSync(c.at('image/started')), false, what);
+      assert.match(run.said, /The memory store was not changed/, what); // install.sh looks for this
+      assert.deepEqual(filesOf(c.store), OLD_STORE, what);
     }
   }
 });
 
+test('a folder that 1.17 skips stops the conversion, which then names it', options, async () => {
+  // 1.13 leaves one when it is stopped while it makes a collection. No Qdrant shows what is in it.
+  const files = { ...OLD_STORE, 'collections/half made/0/segments/s1/CURRENT': 'MANIFEST-000001' };
+  const c = container(files);
+  const run = await c.start();
+  assert.notEqual(run.status, 0);
+  assert.match(run.said, /did not open everything in these folders of .*:\n\[qdrant-start\] half made\n\[qdrant-start\] If/);
+  assert.match(run.said, /The memory store was not changed/);
+  assert.deepEqual(filesOf(c.store), files);
+});
+
+test('a stop while the stores change places is told apart from one before that', options, async () => {
+  const signal = '[ -e "$TEST_LOG.sent" ] || { touch "$TEST_LOG.sent"; kill -TERM $PPID; }';
+  for (const [what, tool, first, did, unchanged] of [
+    ['the old store cannot be moved', 'mv', 'case "$2" in */before-1.18-*) exit 1;; esac', [...RUNS, 'paused'], true],
+    ['the new store cannot be moved', 'mv', 'case "$1" in */.converted) exit 1;; esac', [...RUNS, 'paused'], false],
+    ['a signal between the two', 'mv', `case "$2" in */before-1.18-*) PATH="\${PATH#*:}" mv "$@"; ${signal}; exit;; esac`, RUNS, false],
+    ['a signal after both', 'rm', `case "$2$(ls "\${2%/*}")" in */.converting*before-1.18-*) ${signal};; esac`, RUNS, false],
+  ]) {
+    const c = container(OLD_STORE);
+    c.before(tool, first);
+    const run = await c.start();
+    assert.notEqual(run.status, 0, what);
+    assert.deepEqual(run.did, did, what);
+    // install.sh starts the old Qdrant again on these words. It must not when the store has moved.
+    assert.equal(/The memory store was not changed/.test(run.said), unchanged, what);
+    if (unchanged) assert.deepEqual(filesOf(c.store), OLD_STORE, what);
+    fs.rmSync(c.at(`path/${tool}`));
+    assert.equal((await c.start()).status, 0, what);
+    assertConverted(c, what);
+  }
+});
+
+test('a copy that cannot be removed silences no message and stops only a conversion', options, async () => {
+  const stuck = 'case "$2" in */.converting) [ ! -e "$2" ] || exit 1;; esac';
+  const c = container(OLD_STORE, { does: 'fails' });
+  c.before('rm', stuck);
+  for (const did of [[RUNS[0], 'paused'], ['paused']]) {
+    const run = await c.start();
+    assert.notEqual(run.status, 0);
+    assert.deepEqual(run.did, did);
+    assert.match(run.said, /The memory store was not changed/);
+  }
+  const converted = container({ ...NEW_STORE, '.converting/run/x': '' });
+  converted.before('rm', stuck);
+  assert.deepEqual((await converted.start()).did, STARTS);
+});
+
 test('a signal ends the conversion at once and leaves the store as it was', options, async () => {
   for (const signal of ['SIGINT', 'SIGTERM']) {
-    const c = container(OLD_STORE, { does: 'hangs' });
-    const run = await c.start({ during: (process) => process.kill(signal) });
-    assert.equal(run.status, 130, signal);
-    assert.deepEqual(run.did, RUNS.slice(1), signal);
-    assert.match(run.said, /The memory store was not changed/, signal);
-    assert.deepEqual(filesOf(c.store), OLD_STORE, signal);
+    for (const during of ['1.17', 'cp', 'sync']) {
+      const what = `${signal} during ${during}`;
+      const c = container(OLD_STORE, { does: during === '1.17' ? 'hangs' : 'converts' });
+      if (during !== '1.17') c.before(during, 'echo "slow" >> "$TEST_LOG"; /bin/sleep 10');
+      const started = Date.now();
+      const run = await c.start({ during: async (process) => {
+        while (during !== '1.17' && !c.did().includes('slow') && process.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 20));
+        process.kill(signal);
+      } });
+      assert.equal(run.status, 130, what);
+      assert.ok(Date.now() - started < 9_000, `${what}: it took ${Date.now() - started} ms`);
+      assert.equal(run.did.at(-1), during === '1.17' ? RUNS[0] : 'slow', what); // and no pause
+      assert.match(run.said, /The memory store was not changed/, what);
+      assert.deepEqual(filesOf(c.store), OLD_STORE, what);
+      if (during === '1.17') assert.throws(() => process.kill(Number(fs.readFileSync(c.at('log.pid'), 'utf8')), 0), { code: 'ESRCH' }, what);
+    }
   }
+});
+
+test('a signal also ends the wait for another start', options, async () => {
+  const c = container(OLD_STORE, { does: 'hangs' });
+  await c.start({ during: async () => {
+    const waiting = c.start({ keepLog: true, during: async (process) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      process.kill('SIGTERM');
+    } });
+    const { status, said } = await waiting;
+    assert.match(said, /Another start is working on this memory store/);
+    assert.equal(status, 130);
+    assert.ok(!c.did().includes('paused'), 'the first start had ended before');
+    assert.ok(fs.existsSync(path.join(c.store, '.converting/store')), 'the first start still needs its copy');
+  } });
+  assert.equal(c.did().filter((line) => line.startsWith('ran')).length, 1);
 });
 
 test('of two starts at once, the second waits and finds the store converted', options, async () => {

@@ -18,7 +18,8 @@ shift
 qdrant=./qdrant
 [ -x "$qdrant" ] || qdrant=qdrant
 
-say() { echo "[qdrant-start] $*" >&2; }
+# install.sh shows the lines with this mark.
+say() { printf '%s\n' "$*" | sed 's/^/[qdrant-start] /' >&2; }
 die() {
 	say "$*"
 	exit 1
@@ -36,6 +37,37 @@ store=$(realpath -m "${store:-./storage}")
 collections=$store/collections
 work=$store/.converting # may be half done
 new=$store/.converted   # complete
+found=                  # a RocksDB file, for as long as the store is in the old format
+
+# Docker starts a failed container again at once, and each try copies the store. Not so for
+# install.sh, which runs `true` in place of Qdrant and waits for the answer.
+pause=60
+[ "$*" != true ] || pause=0
+
+failed() {
+	local running same=
+	# Nothing may write to the copy when it is removed.
+	running=$(jobs -p)
+	# shellcheck disable=SC2086  # one word for each
+	if [ -n "$running" ]; then { kill -KILL $running && wait; } 2>/dev/null || true; fi
+	# On these words install.sh starts the old Qdrant again, and an old Qdrant writes over a
+	# converted store. So only while the old store is certainly in its place.
+	if [ -n "$found" ] && [ -e "$collections" ]; then
+		same=" The memory store was not changed."
+		rm -rf "$work" "$new" || true
+	fi
+	say "Qdrant was not started; the lines above say why.$same"
+	sleep "$pause" &
+	wait $!
+}
+trap failed EXIT
+trap 'pause=0; exit 130' INT TERM
+
+# For what can take long: bash acts on a signal only when no foreground command runs.
+run() {
+	"$@" &
+	wait $!
+}
 
 # RocksDB keeps a file named CURRENT in its folder. 1.18 and later never make one.
 rocksdb_files() { find -L "$1" -path '*/segments/*' -name CURRENT "${@:2}"; }
@@ -44,11 +76,13 @@ rocksdb_files() { find -L "$1" -path '*/segments/*' -name CURRENT "${@:2}"; }
 run_converter() {
 	local pid port=${QDRANT__SERVICE__HTTP_PORT:-6333}
 	# With settings of its own: some of the user's make it start without loading the
-	# store. On loopback, so that nothing else writes to the copy.
+	# store. On loopback and with a password nobody knows, so that nothing else gets at
+	# the copy, also where the container shares the host's network.
 	(
 		cd "$work/run"
 		exec env -i "QDRANT__STORAGE__STORAGE_PATH=$work/store" "QDRANT__STORAGE__SNAPSHOTS_PATH=$work/run/snapshots" \
-			QDRANT__SERVICE__HOST=127.0.0.1 "QDRANT__SERVICE__HTTP_PORT=$port" QDRANT__TELEMETRY_DISABLED=true \
+			QDRANT__SERVICE__HOST=127.0.0.1 "QDRANT__SERVICE__HTTP_PORT=$port" QDRANT__SERVICE__ENABLE_CORS=false \
+			"QDRANT__SERVICE__API_KEY=$(head -c 32 /dev/urandom | base64)" QDRANT__TELEMETRY_DISABLED=true \
 			"${qdrant117[@]}"
 	) &
 	pid=$!
@@ -66,49 +100,48 @@ run_converter() {
 convert() {
 	local copy=$work/store/collections qdrant117 need free files file kept
 	say "Qdrant 1.17 or older wrote this memory store. Converting a copy of it."
-	# Docker starts a failed container again at once, and each try copies the store.
-	trap 'rm -rf "$work"; say "The conversion failed; the lines above say why. The memory store was not changed."; sleep "$pause" & wait $!' EXIT
-	trap 'pause=0; exit 130' INT TERM
-	[ -x "$converter/qdrant" ] || die "$converter has no program. Start the stack with a plain 'docker compose up -d'."
+	[ -x "$converter/qdrant" ] || die "The program that converts is missing. 'docker compose up -d' brings it; if it stays away, 'docker compose logs qdrant-converter' says why."
 	# With the libraries it was built for.
-	qdrant117=("$(find "$converter" -name 'ld-linux-*' -print -quit)" --library-path "$converter" "$converter/qdrant")
-	"${qdrant117[@]}" --version >/dev/null || die "Qdrant 1.17 does not run on this machine, and nothing else can convert the store."
+	qdrant117=("$(find "$converter" -maxdepth 1 -name 'ld-linux-*' -print -quit)" --library-path "$converter" "$converter/qdrant")
+	"${qdrant117[@]}" --version >/dev/null || die "Qdrant 1.17 does not run here. If that stays so after another 'docker compose up -d', this machine cannot convert the store: 'Crossing v1.33.0' in README.md has the way round."
+	# Half as much again as the store: in a Windows folder the search indexes that 1.17 makes
+	# add a third to it. Elsewhere they take next to nothing.
 	need=$(du -skL "$collections" | cut -f1)
+	need=$((need * 3 / 2))
 	free=$(df -k --output=avail "$store" | tail -1)
-	((free > need)) || die "The copy needs $((need / 1024 + 1)) MB of disk space, and $((free / 1024)) MB are free."
+	((free > need)) || die "The conversion needs $((need / 1024 + 1)) MB of disk space, and $((free / 1024)) MB are free."
 	mkdir -p "$work/store" "$work/run"
-	cp -rL --sparse=always "$collections" "$copy"
+	run cp -rL --sparse=always "$collections" "$copy"
 	# The search indexes are made again from the entries: a power cut or an interrupted
 	# conversion can break one, and 1.17 does not start with a broken index. It makes them
 	# in RocksDB, and converts those on its next start. Hence the second run.
-	find "$copy" -path '*/payload_index/*' -prune ! -name config.json -exec rm -rf {} +
+	find "$copy" -path '*/segments/*/payload_index/*' -prune ! -name config.json -exec rm -rf {} +
 	# Opening a RocksDB folder writes its CURRENT anew. One that keeps this date was not
 	# opened, so not converted.
 	rocksdb_files "$copy" -exec touch -d 2000-01-01 {} +
 	run_converter
 	run_converter
-	files=$(rocksdb_files "$copy" ! -newermt 2000-01-02)
-	[ -z "$files" ] || die "Qdrant 1.17 did not open every part of the store."
-	! grep -rq --include=config.json rocks_db "$copy" || die "Qdrant 1.17 left an index in the old format."
+	files=$(cd "$copy" && rocksdb_files . ! -newermt 2000-01-02 | cut -d/ -f2 | sort -u)
+	[ -z "$files" ] || die "Qdrant 1.17 did not open everything in these folders of 'collections', in the folder of the memory store (server/data/qdrant, unless you moved it):
+$files
+If it says above that it skipped one, no Qdrant showed what is in it: move it out of there and start again."
+	files=$(grep -rl --include=config.json rocks_db "$copy" || [ $? -eq 1 ])
+	[ -z "$files" ] || die "Qdrant 1.17 left an index in the old format."
 	# It leaves its emptied RocksDB files behind.
 	files=$(rocksdb_files "$copy")
 	while IFS= read -r file; do
-		rm -f "${file%/*}"/{CURRENT,IDENTITY,LOCK,LOG*,MANIFEST-*,OPTIONS-*,*.log,*.sst}
+		[ -z "$file" ] || rm -f "${file%/*}"/{CURRENT,IDENTITY,LOCK,LOG*,MANIFEST-*,OPTIONS-*,*.log,*.sst}
 	done <<<"$files"
 	# On disk before the renames are, or a power cut could leave them pointing at nothing.
-	sync
+	run sync -f "$copy"
 	mv "$copy" "$new"
-	trap - EXIT
 	kept=before-1.18-$(date -u +%Y%m%dT%H%M%SZ)
 	mv "$collections" "$store/$kept"
+	found=
 	mv "$new" "$collections"
-	rm -rf "$work"
+	rm -rf "$work" || true
 	say "Converted. The old store is $kept, in the same folder. Keep it until you have seen that your memories are there."
 }
-
-# With a command this is install.sh, which waits for the answer.
-pause=60
-[ $# -eq 0 ] || pause=0
 
 # One at a time: while install.sh converts in a container of its own, something else can run
 # `docker compose up -d`. The lock is on the folder, and ends with this script. 1 means that
@@ -119,19 +152,21 @@ locked=0
 flock -n 9 2>/dev/null || locked=$?
 if [ "$locked" -eq 1 ]; then
 	say "Another start is working on this memory store. Waiting for it."
-	flock 9
+	run flock 9
 fi
 
 # Stopped between the last two renames.
 if [ -d "$new" ] && [ ! -e "$collections" ]; then mv "$new" "$collections"; fi
-rm -rf "$work" "$new"
 
-found=
 [ ! -d "$collections" ] || found=$(rocksdb_files "$collections" -print -quit)
+# What an earlier start left. A new copy must not land inside it; nothing else minds it.
+rm -rf "$work" "$new" || [ -z "$found" ]
 if [ -n "$found" ]; then
 	[[ "$("$qdrant" --version)" =~ ([0-9]+)\.([0-9]+)\.[0-9] ]] || die "This Qdrant does not tell its version, so it is not clear whether it can read this store."
-	if ((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2] >= 1018)); then convert; fi
+	if ((BASH_REMATCH[1] * 1000 + BASH_REMATCH[2] >= 1018)); then convert; else found=; fi
 fi
+# After an error in a calculation bash leaves the whole `if` above and goes on here.
+[ -z "$found" ] || die "The conversion did not finish."
 exec 9<&-
 [ $# -eq 0 ] || exec "$@"
 [ ! -x ./entrypoint.sh ] || exec ./entrypoint.sh

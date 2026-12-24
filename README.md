@@ -382,10 +382,13 @@ Published images: `ghcr.io/goldenwo/universal-memory-server` — semver tags (`X
 
 ### Crossing v1.33.0: the memory store is converted
 
-After v1.33.0 the compose file runs Qdrant 1.19.2, which no longer reads the format older versions stored memories in. So the first start after an update makes a converted copy of the memory store and uses that. There is nothing for you to do. It takes seconds, on a slow disk minutes, and can be interrupted: the next start begins again. `--upgrade` says how it went; after a plain `docker compose up -d`, `docker compose logs qdrant` does.
+After v1.33.0 the compose file runs Qdrant 1.19.2, which no longer reads the format older versions stored memories in. So the first start after an update makes a converted copy of the memory store and uses that. There is nothing for you to do. It takes seconds, on a slow disk minutes, and can be interrupted: the next start begins again. (If `install.sh` was cut off, that means running it again.) `--upgrade` says how it went; after a plain `docker compose up -d`, `docker compose logs qdrant` does.
 
-- **The old store is kept**, unchanged, as `server/data/qdrant/before-1.18-<time>`. Delete it once you have seen that your memories are there; until then the store takes about twice the space. If the disk is too full for the copy, Qdrant does not start, says so in its log, and the store stays as it was.
-- **Going back to v1.33.0** works as it is. **Never start v1.32.2 or an older checkout on a converted store:** its Qdrant shows the store as empty, without an error, and writes over your memories. Put the old store back first, in `server/` (with sudo on Linux). If there are several, take the oldest. It has nothing that was saved after the update:
+- **The old store is kept**, unchanged, as `server/data/qdrant/before-1.18-<time>`, or in the folder your override file mounts there instead. Delete it (with sudo on Linux) once you have seen that your memories are there; until then the store takes at least twice the space. An install that began with v1.33.0 needs no conversion and gets no such folder. If the disk is too full for the copy, Qdrant does not start, says so in its log, and the store stays as it was.
+- **Going back to v1.33.0** works as it is.
+- **Never start v1.32.2 or an older checkout on a converted store:** its Qdrant shows the store as empty, without an error, and writes over your memories. If it happened, stop the stack and start the newer checkout again: it shows every memory that was not written over.
+
+  To go back that far, the store from before has to be in place. It is the kept one, but only if this install never ran v1.33.0: that version had already converted the store, without keeping the old one, so only a copy you made before it leads back. To put the kept one in place, in `server/` (with sudo on Linux; if there are several, take the oldest):
 
   ```bash
   docker compose down
@@ -393,9 +396,11 @@ After v1.33.0 the compose file runs Qdrant 1.19.2, which no longer reads the for
   mv data/qdrant/before-1.18-<time> data/qdrant/collections
   ```
 
+  It has nothing that was saved after the update; that is in `collections-new`. After a reindex made since the update it does not work, because the server then looks for the new collection.
+
   `--upgrade <older version>` and the automatic rollback are safe without this: they change only the server.
 - **Your own Qdrant image in `docker-compose.override.yml` stays as it is.** The store is converted only if that image is 1.18 or later. Below 1.16.0 it has a security hole (CVE-2026-25628); from 1.22 it has no shell and cannot start here.
-- **Your own `entrypoint` for Qdrant in that file turns the conversion off.** Remove it before you update, or an old store comes up almost empty.
+- **Your own `entrypoint` for Qdrant in that file turns the conversion off** when you start with plain `docker compose`; `install.sh` still does it. Remove it before you update, or an old store can come up almost empty.
 - **On a Raspberry Pi 5 with 16 KB memory pages** the conversion cannot run, because Qdrant 1.17 does not start there. The store stays as it was. Copy it to another computer, start this stack on it once, and copy it back.
 
 ### Crossing v1.32.2: Qdrant gets a password

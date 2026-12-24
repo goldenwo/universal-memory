@@ -170,9 +170,14 @@ for (const versions of [['1.13.0'], ['1.13.0', '1.17.1']]) test(`every entry of 
   const kept = fs.readdirSync(path.join(s.dir, 'data/qdrant')).filter((name) => name.startsWith('before-1.18-'));
   assert.equal(kept.length, 1);
 
-  // The way back, as README.md has it: the old collections folder in place of the new one.
+  // The way back, as README.md has it: the old collections folder in place of the new one. To the
+  // version that wrote it, and not further: v1.32.2, with 1.13.0, cannot use what v1.33.0 made.
   s.compose('stop', 'qdrant');
   assertSame(await s.withImage(`qdrant/qdrant:v${versions.at(-1)}`, read, { collections: kept[0] }), before);
+  if (versions.length > 1) {
+    const left = await s.withImage('qdrant/qdrant:v1.13.0', (q) => q.entries(), { collections: kept[0] });
+    assert.ok(Object.keys(left).length < ENTRIES, 'v1.32.2 can use it after all: README.md, "Crossing v1.33.0", says no');
+  }
 });
 
 test('a store from 1.17.1 needs no conversion', { skip: SKIP, timeout: 240_000 }, async (t) => {

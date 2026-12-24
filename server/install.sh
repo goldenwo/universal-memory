@@ -289,12 +289,14 @@ _resolved_host_port() {
 # tolerates the first two deaths. `depends_on` does not wait for readiness, so
 # a memory-server that starts before qdrant is accepting connections can
 # legitimately die once and come up fine on the retry — treating that first
-# exit as a crash-loop would fail a start that was about to succeed. `up -d`
-# recreates the container, so the count starts at 0 here. Docker's restart
-# backoff is short early on, so a genuine crash-loop still trips this within
-# seconds.
+# exit as a crash-loop would fail a start that was about to succeed. Only deaths
+# from here on count: `up -d` leaves a container alone when nothing about it
+# changed, with the count it has from a time when it could not reach qdrant.
+# Docker's restart backoff is short early on, so a genuine crash-loop still
+# trips this within seconds. Only one that such a container was in before runs
+# into the clock instead: by then its backoff is a minute.
 _um_poll_health() {
-	local _url="$1" _attempts="$2" _i _cid _restarts
+	local _url="$1" _attempts="$2" _i _cid _restarts _before=""
 	for _i in $(seq 1 "$_attempts"); do
 		if curl -sf --max-time 3 "$_url" >/dev/null 2>&1; then
 			return 0
@@ -302,8 +304,9 @@ _um_poll_health() {
 		_cid=$(_compose ps -q memory-server 2>/dev/null | head -1 || true)
 		if [ -n "$_cid" ]; then
 			_restarts=$(docker inspect -f '{{.RestartCount}}' "$_cid" 2>/dev/null || true)
-			if [[ "$_restarts" =~ ^[0-9]+$ ]] && [ "$_restarts" -ge 3 ]; then
-				return 2
+			if [[ "$_restarts" =~ ^[0-9]+$ ]]; then
+				_before=${_before:-$_restarts}
+				if [ "$((_restarts - _before))" -ge 3 ]; then return 2; fi
 			fi
 		fi
 		if [ "$_i" -lt "$_attempts" ]; then sleep 2; fi
@@ -385,26 +388,59 @@ _um_fetch_qdrant_images() {
 	done
 }
 
+# Passes its input on, and shows the lines of bin/qdrant-start.sh on file 3 as they come. It
+# outlives a Ctrl-C, so that compose can write until its container has stopped.
+_um_show_convert() {
+	local line
+	trap '' INT TERM
+	while IFS= read -r line; do
+		if [[ "$line" == "[qdrant-start]"* ]]; then printf '[qdrant]%s\n' "${line#*]}" >&3; fi
+		printf '%s\n' "$line"
+	done
+}
+
 # A memory store that Qdrant 1.17 or older wrote is converted when the new qdrant container
 # starts (bin/qdrant-start.sh). This has it done before any container is replaced: the health
 # polls allow 3 minutes and a slow disk can need more, and if it fails, the old Qdrant is still
-# there. `true` is what that container runs after the conversion, in place of Qdrant.
-# Returns 1 if it failed and the old Qdrant runs again, 2 if it failed and Qdrant is stopped.
+# there. The script is named here because an override file can give that container another
+# entrypoint. `true` is what it runs after the conversion, in place of Qdrant. The two slashes
+# are for Git Bash, which puts its own folder in front of a path with one.
+# Returns 1 if it failed and the old Qdrant runs, 2 if it failed and none does.
 _um_convert_store() {
-	local cid out rc=0
-	cid=$(_compose ps -q qdrant 2>/dev/null | head -1 || true)
-	if [ -n "$cid" ] && [ "$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)" = "$(_um_service_image qdrant)" ]; then return 0; fi
-	trap 'printf "\n%s\n" "Interrupted while the memory store was being checked. No memories are lost, but Qdrant is stopped now. To finish, run this again." >&2; exit 130' INT TERM
-	# The store must not change while it is copied.
-	out=$(_compose stop qdrant 2>&1 && _compose run --rm -T qdrant true 2>&1) || rc=$?
+	local id about="" cid="" running="" image="" entrypoint="" top="" out rc=0
+	# Also a stopped one: an interrupted run leaves it so. Not one that `compose run` made.
+	for id in $(_compose ps -aq qdrant 2>/dev/null || true); do
+		about=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.oneoff"}} {{.State.Running}} {{.Config.Image}} {{.Config.Entrypoint}}' "$id" 2>/dev/null || true)
+		if [[ "$about" == "False "* ]]; then cid=$id; read -r _ running image entrypoint <<<"$about"; fi
+	done
+	# Nothing to do if it is a container like the one that comes. The image does not tell that
+	# alone: one from an override file stays while the rest of the container changes.
+	if [ -n "$cid" ] && [ "$image" = "$(_um_service_image qdrant)" ] && [[ "$entrypoint" == *qdrant-start.sh* ]]; then
+		if top=$(docker top "$cid" 2>/dev/null) && [[ "$top" != *qdrant-start.sh* ]]; then return 0; fi
+		cid=""   # Not started yet: it is still converting, or cannot. There is no older one.
+	fi
+	trap 'printf "\n%s\n" "Interrupted while the memory store was being checked. No memories are lost, but Qdrant may be stopped now. To finish, run this again. Do not start Qdrant in another way before that." >&2; exit 130' INT TERM
+
+	# First only read the script, while the old Qdrant still runs: can the new container start
+	# at all? Then stop the old one, because the store must not change while it is copied.
+	if ! out=$(_compose run --rm -T --entrypoint bash qdrant -n //qdrant-start.sh 2>&1 && _compose stop qdrant 2>&1); then
+		trap 'exit 130' INT TERM
+		printf '%s\n' "$out" | tail -n 50 | sed 's/^/[qdrant] /' >&2
+		if [ -n "$cid" ] && [ "$running" = true ] && docker start "$cid" >/dev/null 2>&1; then return 1; fi
+		return 2
+	fi
+	{
+		out=$(_compose run --rm -T --entrypoint bash qdrant //qdrant-start.sh //qdrant-converter true 2>&1 | _um_show_convert)
+	} 3>&1 || rc=$?
 	trap 'exit 130' INT TERM
+	# An older Qdrant shows a converted store as empty and writes over it. So after a conversion
+	# its container goes, before anything can start it, and after a failure it only comes back
+	# when the store is certainly still the old one.
 	if [ "$rc" -eq 0 ]; then
-		printf '%s\n' "$out" | sed -n 's/^\[qdrant-start\]/[qdrant]/p'
+		[ -z "$cid" ] || docker rm "$cid" >/dev/null 2>&1 || true
 		return 0
 	fi
 	printf '%s\n' "$out" | tail -n 50 | sed 's/^/[qdrant] /' >&2
-	# An older Qdrant shows a converted store as empty and writes over it. So it only comes
-	# back when the store is certainly still the old one.
 	if [ -n "$cid" ] && [[ "$out" == *"The memory store was not changed"* ]] && docker start "$cid" >/dev/null 2>&1; then return 1; fi
 	return 2
 }
@@ -1109,11 +1145,11 @@ if [ "${1:-}" = "--upgrade" ]; then
 	_um_convert_store || _UPG_CONVERT_RC=$?
 	case "$_UPG_CONVERT_RC" in
 		0) ;;
-		1) _ufail "The memory store could not be converted for the new Qdrant; the lines above say why.
-  NOTHING WAS SWAPPED. The store was not changed, and your running server and its Qdrant are serving again." ;;
+		1) _ufail "The new Qdrant could not be prepared; the lines above say why.
+  NOTHING WAS SWAPPED. The store was not changed, and your server and the Qdrant it had are running." ;;
 		*) _ufail "The new Qdrant could not be prepared; the lines above say why.
-  The server was not swapped, but its Qdrant is stopped, so it cannot reach the memories. None are lost.
-  Fix the cause and re-run: bash server/install.sh --upgrade${_UPG_VERSION:+ $_UPG_VERSION}" ;;
+  The server was not swapped, but no Qdrant is running, so it cannot reach the memories. None are lost.
+  Do not start Qdrant in another way. Fix the cause and re-run: bash server/install.sh --upgrade${_UPG_VERSION:+ $_UPG_VERSION}" ;;
 	esac
 	_UPG_SWAPPED=1
 	_UPG_SWAP_RC=0
@@ -2300,9 +2336,10 @@ else
 	_um_convert_store || _UM_CONVERT_RC=$?
 	case "$_UM_CONVERT_RC" in
 		0) ;;
-		1) fail "The memory store could not be converted for the new Qdrant; the lines above say why.
-  The store was not changed, and the server and Qdrant you had are serving again." ;;
-		*) fail "Qdrant could not be prepared; the lines above say why. It is stopped now. Fix the cause and re-run." ;;
+		1) fail "The new Qdrant could not be prepared; the lines above say why.
+  The store was not changed, and the Qdrant you had is running." ;;
+		*) fail "The new Qdrant could not be prepared; the lines above say why. No Qdrant is running now. No memories are lost.
+  Do not start one in another way. Fix the cause and re-run." ;;
 	esac
 
 	# `up` brings the relay back where its profile is on. On its own it would leave

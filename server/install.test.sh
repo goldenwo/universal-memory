@@ -1021,6 +1021,8 @@ fi
 #   FAKE_DOCKER_LOG    file to append invocations to
 #   FAKE_PREFLIGHT_RC  non-zero ⇒ `docker run` (the pre-flight) fails
 #   FAKE_NO_CONTAINER  1 ⇒ `compose ps -q` returns nothing (stack is down)
+#   FAKE_RESTART_COUNT  RestartCount of the memory-server container at first
+#   FAKE_NEW_RESTARTS  how much it rises from one look to the next
 #   FAKE_OLD_ID        image ID reported for the running container
 #   FAKE_OLD_TAG       image tag reported for the running container
 #   FAKE_READ_STDIN    1 ⇒ every call reads its stdin, as compose's prompts do
@@ -1032,9 +1034,14 @@ fi
 #   FAKE_QDRANT_MISSING  1 ⇒ the images of qdrant and its converter are not on this machine yet
 #   FAKE_QDRANT_PULL_RC  non-zero ⇒ `compose pull qdrant` fails
 #   FAKE_CONVERTER_PULL_RC  non-zero ⇒ `compose pull qdrant-converter` fails
-#   FAKE_QDRANT_TAG    image tag reported for the running qdrant container (default: an older one)
+#   FAKE_QDRANT_TAG    image tag reported for the qdrant container (default: an older one)
+#   FAKE_QDRANT_ENTRYPOINT  its entrypoint (default: the image's own)
+#   FAKE_QDRANT_STOPPED  1 ⇒ that container is there, but stopped
+#   FAKE_QDRANT_RUNS   what runs in it (default: Qdrant)
+#   FAKE_QDRANT_CHECK_RC  non-zero ⇒ the new qdrant's container cannot start
 #   FAKE_CONVERT_RC    exit code of the new qdrant's container, which converts the store
 #   FAKE_CONVERT_SAYS  its last line
+#   FAKE_CONVERT_SLEEP seconds it takes
 make_fake_docker_upgrade() {
   local dest="$1"
   mkdir -p "$dest"
@@ -1073,11 +1080,23 @@ if [[ "$args" == compose*" run "*"memory-server"* ]]; then
   if [ "${FAKE_SIGNS_IN:-0}" = "1" ]; then echo '[check-env] signs in to Qdrant with QDRANT__SERVICE__API_KEY'; fi
   exit "${FAKE_ENVCHECK_RC:-0}"
 fi
-# The new qdrant's container, run once to convert the store.
-if [[ "$args" == compose*" run "*" qdrant true" ]]; then
+# The new qdrant's container: tried without touching the store, then run once to convert it.
+if [[ "$args" == compose*" run "*" bash qdrant -n //qdrant-start.sh" ]]; then
+  if [ "${FAKE_QDRANT_CHECK_RC:-0}" != "0" ]; then echo "Error response from daemon: mount denied" >&2; fi
+  exit "${FAKE_QDRANT_CHECK_RC:-0}"
+fi
+if [[ "$args" == compose*" run "*" bash qdrant //qdrant-start.sh //qdrant-converter true" ]]; then
   echo " Container universal-memory-qdrant-converter-1  Exited"
+  echo "[qdrant-start] Converting a copy of it."
+  if [ -n "${FAKE_CONVERT_SLEEP:-}" ]; then sleep "$FAKE_CONVERT_SLEEP"; fi
+  echo "what Qdrant 1.17 says"
   echo "[qdrant-start] ${FAKE_CONVERT_SAYS:-Converted. The old store is before-1.18-X}"
   exit "${FAKE_CONVERT_RC:-0}"
+fi
+if [[ "$args" == "top 9d2a47c0ffee" ]]; then
+  if [ "${FAKE_QDRANT_STOPPED:-0}" = "1" ]; then echo "container is not running" >&2; exit 1; fi
+  printf 'UID PID CMD\nroot 1 %s\n' "${FAKE_QDRANT_RUNS:-./qdrant}"
+  exit 0
 fi
 # Pre-flight: `docker run --rm --entrypoint node <image> ...`
 if [[ "$args" == run* ]]; then
@@ -1123,11 +1142,16 @@ if [[ "$args" == *"image inspect"* ]]; then
 fi
 if [[ "$args" == *"inspect"* ]]; then
   if [[ "$args" == *".RestartCount"* ]]; then
-    echo "${FAKE_RESTART_COUNT:-0}"
+    _n=$(cat "$0.restarts" 2>/dev/null || echo "${FAKE_RESTART_COUNT:-0}")
+    echo "$((_n + ${FAKE_NEW_RESTARTS:-0}))" > "$0.restarts"; echo "$_n"
     exit 0
   fi
   if [[ "$args" == *".Config.Image"* ]]; then
-    if [[ "$args" == *" 9d2a47c0ffee" ]]; then echo "${FAKE_QDRANT_TAG:-qdrant/qdrant:v1.13.0}"; exit 0; fi
+    if [[ "$args" == *" 9d2a47c0ffee" ]]; then
+      if [ "${FAKE_QDRANT_STOPPED:-0}" = "1" ]; then _running=false; else _running=true; fi
+      echo "False $_running ${FAKE_QDRANT_TAG:-qdrant/qdrant:v1.13.0} ${FAKE_QDRANT_ENTRYPOINT:-[./entrypoint.sh]}"; exit 0
+    fi
+    if [[ "$args" == *" 0ne0ff" ]]; then echo "True true qdrant/qdrant:v1.19.2 [bash]"; exit 0; fi
     echo "${FAKE_OLD_TAG:-ghcr.io/goldenwo/universal-memory-server:1.8.0}"
     exit 0
   fi
@@ -1151,9 +1175,14 @@ if [[ "$args" == *" port memory-server"* ]]; then
   echo "${FAKE_PORT_OUT:-127.0.0.1:6335}"
   exit 0
 fi
+if [[ "$args" == *"ps -aq qdrant" ]]; then
+  # The second is one that `compose run` made.
+  printf '%s\n' 9d2a47c0ffee 0ne0ff
+  exit 0
+fi
 if [[ "$args" == *"ps -q"* ]]; then
   [ "${FAKE_NO_CONTAINER:-0}" = "1" ] && exit 0
-  if [[ "$args" == *" qdrant" ]]; then echo "9d2a47c0ffee"; else echo "c0ffee1234ab"; fi
+  echo "c0ffee1234ab"
   exit 0
 fi
 if [[ "$args" == *"logs"* ]]; then
@@ -1357,6 +1386,7 @@ for T21B_CASE in FAKE_QDRANT_PULL_RC:v1.19.2 FAKE_CONVERTER_PULL_RC:v1.17.1; do
   assert_contains "T21b: names ${T21B_CASE#*:} as the image it could not fetch" "$T21B_OUT" "Could not fetch qdrant/qdrant:${T21B_CASE#*:}"
   assert_contains "T21b: says the running server was not touched (${T21B_CASE#*:})" "$T21B_OUT" "NOT touched"
   assert_not_contains "T21b: compose up never ran (${T21B_CASE#*:})" "$(cat "$T21B/docker.log")" " up -d"
+  assert_not_contains "T21b: the old qdrant is not stopped (${T21B_CASE#*:})" "$(cat "$T21B/docker.log")" " stop qdrant"
 done
 
 # ─── T21c: the memory store is converted before anything is replaced ─────────
@@ -1377,25 +1407,53 @@ _t21c_at() { grep -nE -- "$1" "$T21C_LOG" | head -1 | cut -d: -f1; }
 _t21c
 assert_exit_zero "T21c: exits 0" "$T21C_EXIT"
 assert_contains "T21c: says that it converted, and where the old store is" "$T21C_OUT" "The old store is before-1.18-X"
-T21C_ORDER="$(_t21c_at ' stop qdrant ') $(_t21c_at ' run --rm -T qdrant true ') $(_t21c_at ' up -d')"
-if [[ "$T21C_ORDER" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] && [ "$T21C_ORDER" = "$(tr ' ' '\n' <<<"$T21C_ORDER" | sort -n | paste -sd' ' -)" ]; then
-  pass "T21c: stops the old qdrant, converts, then swaps"
+T21C_ORDER="$(_t21c_at ' bash qdrant -n //qdrant-start.sh ') $(_t21c_at ' stop qdrant ') $(_t21c_at ' //qdrant-converter true ') $(_t21c_at '^ARGS=rm 9d2a47c0ffee ') $(_t21c_at ' up -d')"
+if [[ "$T21C_ORDER" =~ ^[0-9]+(\ [0-9]+){4}$ ]] && [ "$T21C_ORDER" = "$(tr ' ' '\n' <<<"$T21C_ORDER" | sort -n | paste -sd' ' -)" ]; then
+  pass "T21c: tries the new qdrant, stops the old one, converts, removes the old one, then swaps"
 else
-  fail_test "T21c: stops the old qdrant, converts, then swaps" "stop/convert/up at: $T21C_ORDER"
+  fail_test "T21c: tries the new qdrant, stops the old one, converts, removes the old one, then swaps" "try/stop/convert/remove/up at: $T21C_ORDER"
 fi
-_t21c FAKE_QDRANT_TAG=qdrant/qdrant:v1.19.2
+T21C_NEW=(FAKE_QDRANT_TAG=qdrant/qdrant:v1.19.2 "FAKE_QDRANT_ENTRYPOINT=[bash /qdrant-start.sh /qdrant-converter]")
+_t21c "${T21C_NEW[@]}"
 assert_exit_zero "T21c: same qdrant: exits 0" "$T21C_EXIT"
 assert_not_contains "T21c: same qdrant: it is not stopped for this" "$(cat "$T21C_LOG")" " stop qdrant"
-_t21c FAKE_CONVERT_RC=1 FAKE_CONVERT_SAYS="The conversion failed; the lines above say why. The memory store was not changed."
-assert_exit_nonzero "T21c: a failed conversion exits non-zero" "$T21C_EXIT"
-assert_contains "T21c: a failed conversion starts the old qdrant again" "$(cat "$T21C_LOG")" "ARGS=start 9d2a47c0ffee"
-assert_not_contains "T21c: a failed conversion swaps nothing" "$(cat "$T21C_LOG")" " up -d"
-assert_contains "T21c: a failed conversion says so" "$T21C_OUT" "NOTHING WAS SWAPPED"
+# After `docker compose up -d` by hand: the new container is there, but Qdrant is not yet.
+for T21C_CASE in "FAKE_QDRANT_RUNS=bash /qdrant-start.sh /qdrant-converter" FAKE_QDRANT_STOPPED=1; do
+  _t21c "${T21C_NEW[@]}" "$T21C_CASE"
+  assert_contains "T21c: same qdrant, not started yet (${T21C_CASE%%=*}): the store is converted first" "$(cat "$T21C_LOG")" " //qdrant-converter true "
+  _t21c "${T21C_NEW[@]}" "$T21C_CASE" FAKE_CONVERT_RC=1 FAKE_CONVERT_SAYS="The memory store was not changed."
+  assert_contains "T21c: same qdrant, not started yet (${T21C_CASE%%=*}): a failure does not claim that one runs" "$T21C_OUT" "no Qdrant is running"
+done
+# An image of the user's own stays, but the container around it is new.
+_t21c FAKE_QDRANT_TAG=qdrant/qdrant:v1.19.2
+assert_contains "T21c: same image, other entrypoint: the store is converted first" "$(cat "$T21C_LOG")" " //qdrant-converter true "
+_t21c FAKE_QDRANT_TAG=qdrant/qdrant:v1.19.2 FAKE_QDRANT_CHECK_RC=125
+assert_contains "T21c: same image, but it cannot start the new way: nothing was swapped" "$T21C_OUT" "NOTHING WAS SWAPPED"
+assert_not_contains "T21c: same image, but it cannot start the new way: the old qdrant is not stopped" "$(cat "$T21C_LOG")" " stop qdrant"
+for T21C_CASE in FAKE_QDRANT_STOPPED=0 FAKE_QDRANT_STOPPED=1; do # an interrupted run leaves it stopped
+  _t21c "$T21C_CASE" FAKE_CONVERT_RC=1 FAKE_CONVERT_SAYS="Qdrant was not started; the lines above say why. The memory store was not changed."
+  assert_exit_nonzero "T21c: a failed conversion exits non-zero ($T21C_CASE)" "$T21C_EXIT"
+  assert_contains "T21c: a failed conversion starts the old qdrant again ($T21C_CASE)" "$(cat "$T21C_LOG")" "ARGS=start 9d2a47c0ffee"
+  assert_not_contains "T21c: a failed conversion swaps nothing ($T21C_CASE)" "$(cat "$T21C_LOG")" " up -d"
+  assert_contains "T21c: a failed conversion says so ($T21C_CASE)" "$T21C_OUT" "NOTHING WAS SWAPPED"
+  assert_contains "T21c: a failed conversion shows what 1.17 said, in its place ($T21C_CASE)" "$T21C_OUT" "[qdrant] what Qdrant 1.17 says
+[qdrant] [qdrant-start] Qdrant was not started"
+  assert_not_contains "T21c: a failed conversion does not remove the old qdrant ($T21C_CASE)" "$(cat "$T21C_LOG")" "ARGS=rm "
+done
 # Not known whether the store is still the old one: an old qdrant could write over it.
 _t21c FAKE_CONVERT_RC=1 FAKE_CONVERT_SAYS="Converted. The old store is before-1.18-X"
 assert_exit_nonzero "T21c: any other failure exits non-zero" "$T21C_EXIT"
 assert_not_contains "T21c: any other failure does not start the old qdrant" "$(cat "$T21C_LOG")" "ARGS=start"
-assert_contains "T21c: any other failure says that qdrant is stopped" "$T21C_OUT" "its Qdrant is stopped"
+assert_contains "T21c: any other failure says that no qdrant runs" "$T21C_OUT" "no Qdrant is running"
+# The new container cannot start at all: known before the old one is stopped.
+_t21c FAKE_QDRANT_CHECK_RC=125
+assert_exit_nonzero "T21c: a new qdrant that cannot start: exits non-zero" "$T21C_EXIT"
+assert_not_contains "T21c: a new qdrant that cannot start: the old one is not stopped" "$(cat "$T21C_LOG")" " stop qdrant"
+assert_contains "T21c: a new qdrant that cannot start: the reason is shown" "$T21C_OUT" "[qdrant] Error response from daemon: mount denied"
+assert_contains "T21c: a new qdrant that cannot start: nothing was swapped" "$T21C_OUT" "NOTHING WAS SWAPPED"
+_t21c FAKE_QDRANT_CHECK_RC=125 FAKE_QDRANT_STOPPED=1
+assert_not_contains "T21c: the same, with the old one stopped before: it stays so" "$(cat "$T21C_LOG")" "ARGS=start"
+assert_contains "T21c: the same, with the old one stopped before: says that no qdrant runs" "$T21C_OUT" "no Qdrant is running"
 
 # ─── T22: unhealthy after swap ⇒ auto-rollback to the ORIGINAL image ─────────
 echo ""
@@ -1535,7 +1593,7 @@ T29_EXIT=0
 # test would hang for 180s instead of failing fast.
 T29_OUT=$(env -i PATH="$T29/bin:/usr/bin:/bin" \
   _UM_REPO_ROOT="$REPO_ROOT" HOME="$T29/server" \
-  FAKE_DOCKER_LOG="$T29_LOG" FAKE_RESTART_COUNT=5 \
+  FAKE_DOCKER_LOG="$T29_LOG" FAKE_NEW_RESTARTS=3 \
   MEM0_MCP_PORT=6335 \
   bash "$T29_SH" --upgrade 2>&1) || T29_EXIT=$?
 
@@ -1558,31 +1616,33 @@ make_fake_docker_upgrade "$T29B/bin"
 T29B_SH=$(make_isolated_server "$T29B/server")
 T29B_LOG="$T29B/docker.log"
 
-T29B_EXIT=0
-# Model the real timeline: the first probe finds nothing listening (the server
-# died once on a not-yet-ready qdrant), and a later probe succeeds. If the
-# tolerance were absent, the RestartCount=1 seen on that first failed probe
-# would end the upgrade before the second probe ever ran.
+# Model the real timeline: the first two probes find nothing listening (the server
+# died once on a not-yet-ready qdrant), and the third succeeds. If the tolerance
+# were absent, the restart seen on the second would end the upgrade before that.
 cat > "$T29B/bin/curl" <<'FAKE'
 #!/usr/bin/env bash
 args="$*"
 if [[ "$args" == *"/health"* ]]; then
-  n_file="${TMPDIR:-/tmp}/t29b-health-calls"
+  n_file="$(dirname "$0")/health-calls"
   n=$(cat "$n_file" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$n_file"
-  if [ "$n" -le 1 ]; then exit 7; fi
+  if [ "$n" -le 2 ]; then exit 7; fi
   printf '{"ok":true,"memories":42}'
   exit 0
 fi
 exit 0
 FAKE
 chmod +x "$T29B/bin/curl"
-rm -f "${TMPDIR:-/tmp}/t29b-health-calls"
-T29B_OUT=$(run_upgrade "$T29B/bin" "$T29B_SH" "$T29B_LOG" \
-  FAKE_RESTART_COUNT=1 _UM_HEALTH_POLL_ATTEMPTS=3 -- --upgrade) || T29B_EXIT=$?
-assert_exit_zero "T29b: one restart + healthy ⇒ upgrade succeeds" "$T29B_EXIT"
-assert_contains "T29b: reports completion" "$T29B_OUT" "Upgrade complete"
-assert_not_contains "T29b: no crash-loop verdict" "$T29B_OUT" "CRASH-LOOPING"
-assert_not_contains "T29b: no rollback" "$T29B_OUT" "AUTO-ROLLBACK"
+# The second is a container that `up -d` left as it was: it had died before, while qdrant was away.
+for T29B_CASE in FAKE_NEW_RESTARTS=1 FAKE_RESTART_COUNT=5; do
+  rm -f "$T29B/bin/health-calls" "$T29B/bin/docker.restarts"
+  T29B_EXIT=0
+  T29B_OUT=$(run_upgrade "$T29B/bin" "$T29B_SH" "$T29B_LOG" \
+    "$T29B_CASE" _UM_HEALTH_POLL_ATTEMPTS=3 -- --upgrade) || T29B_EXIT=$?
+  assert_exit_zero "T29b: $T29B_CASE + healthy ⇒ upgrade succeeds" "$T29B_EXIT"
+  assert_contains "T29b: $T29B_CASE: reports completion" "$T29B_OUT" "Upgrade complete"
+  assert_not_contains "T29b: $T29B_CASE: no crash-loop verdict" "$T29B_OUT" "CRASH-LOOPING"
+  assert_not_contains "T29b: $T29B_CASE: no rollback" "$T29B_OUT" "AUTO-ROLLBACK"
+done
 
 # ─── T29c: legacy override filename is called out, never silently ignored ────
 echo ""
@@ -2622,7 +2682,8 @@ done
 #   FAKE_ENVCHECK_RC    the check's exit: 0 accepted, 1 refused (prints a FATAL
 #                       line), 3 the image has no bin/check-env.mjs, other: docker
 #                       itself failed
-#   FAKE_RESTART_COUNT  RestartCount of the memory-server container
+#   FAKE_RESTART_COUNT  RestartCount of the memory-server container at first
+#   FAKE_NEW_RESTARTS   how much it rises from one look to the next
 #   FAKE_RUN_STDIN      file the check appends its stdin to (compose run reads it)
 #   FAKE_UP_STDIN       file `up -d`, and every docker call after it, appends its
 #                       stdin to (compose reads it when it has a question)
@@ -2661,12 +2722,17 @@ if [ "${FAKE_OLD_QDRANT:-0}" = "1" ]; then
     *" config") printf '  %s:\n    image: %s\n' qdrant qdrant/qdrant:v1.19.2 qdrant-converter qdrant/qdrant:v1.17.1; exit 0 ;;
     "image inspect "*) exit 1 ;;
     *" pull "*) exit "${FAKE_PULL_RC:-0}" ;;
-    *".Config.Image"*) echo "qdrant/qdrant:v1.17.1"; exit 0 ;;
-    *" run "*" qdrant true") echo "[qdrant-start] ${FAKE_CONVERT_SAYS:-Converted.}"; exit "${FAKE_CONVERT_RC:-0}" ;;
+    *".Config.Image"*) echo "False true qdrant/qdrant:v1.17.1 [./entrypoint.sh]"; exit 0 ;;
+    *"ps -aq qdrant") echo "c0ffee1234ab"; exit 0 ;;
+    *" run "*" //qdrant-converter true") echo "[qdrant-start] ${FAKE_CONVERT_SAYS:-Converted.}"; exit "${FAKE_CONVERT_RC:-0}" ;;
   esac
 fi
 if [[ "$args" == *"ps -q"* ]]; then echo "c0ffee1234ab"; exit 0; fi
-if [[ "$args" == *".RestartCount"* ]]; then echo "${FAKE_RESTART_COUNT:-0}"; exit 0; fi
+if [[ "$args" == *".RestartCount"* ]]; then
+    _n=$(cat "$0.restarts" 2>/dev/null || echo "${FAKE_RESTART_COUNT:-0}")
+    echo "$((_n + ${FAKE_NEW_RESTARTS:-0}))" > "$0.restarts"; echo "$_n"
+    exit 0
+fi
 if [[ "$args" == *" logs "* ]]; then
   echo 'memory-server-1  | [mem0-mcp] FATAL: Qdrant unreachable after 30 attempts: connect ECONNREFUSED'
   exit 0
@@ -2740,8 +2806,8 @@ TCE3B_OUT=$(_ce_install "$T" FAKE_OLD_QDRANT=1) || TCE3B_EXIT=$?
 assert_exit_zero "TCE3b: install exits 0" "$TCE3B_EXIT"
 assert_contains "TCE3b: says that it converted" "$TCE3B_OUT" "[qdrant] Converted."
 assert_eq "TCE3b: in this order" \
-  "$(grep -oE 'pull qdrant(-converter)?$|stop qdrant$|run --rm -T qdrant true$|up -d' "$T/docker.log" | paste -sd, -)" \
-  "pull qdrant,pull qdrant-converter,stop qdrant,run --rm -T qdrant true,up -d"
+  "$(grep -oE 'pull qdrant(-converter)?$|qdrant -n //qdrant-start.sh$|stop qdrant$|//qdrant-converter true$|^ARGS=rm c0ffee1234ab$|up -d' "$T/docker.log" | paste -sd, -)" \
+  "pull qdrant,pull qdrant-converter,qdrant -n //qdrant-start.sh,stop qdrant,//qdrant-converter true,ARGS=rm c0ffee1234ab,up -d"
 T="$TMPROOT/tce3b-pull"; _ce_setup "$T"
 TCE3B_EXIT=0
 TCE3B_OUT=$(_ce_install "$T" FAKE_OLD_QDRANT=1 FAKE_PULL_RC=1) || TCE3B_EXIT=$?
@@ -2770,7 +2836,7 @@ FAKE
 chmod +x "$T/bin/curl"
 TCE4_EXIT=0
 TCE4_START=$(date +%s)
-TCE4_OUT=$(_ce_install "$T" FAKE_RESTART_COUNT=5 _UM_HEALTH_POLL_ATTEMPTS=5) || TCE4_EXIT=$?
+TCE4_OUT=$(_ce_install "$T" FAKE_NEW_RESTARTS=3 _UM_HEALTH_POLL_ATTEMPTS=5) || TCE4_EXIT=$?
 TCE4_SECS=$(( $(date +%s) - TCE4_START ))
 assert_exit_nonzero "TCE4: install exits non-zero" "$TCE4_EXIT"
 assert_contains "TCE4: names the crash loop" "$TCE4_OUT" "CRASH-LOOPING"
@@ -3316,7 +3382,7 @@ cat > "$T/bin/curl" <<'FAKE'
 exit 0
 FAKE
 chmod +x "$T/bin/curl"
-TQ_OUT=$(_ce_install "$T" UM_VAULT_DIR="$TQ_VAULT" FAKE_RESTART_COUNT=5 _UM_HEALTH_POLL_ATTEMPTS=1) || true
+TQ_OUT=$(_ce_install "$T" UM_VAULT_DIR="$TQ_VAULT" FAKE_NEW_RESTARTS=3 _UM_HEALTH_POLL_ATTEMPTS=2) || true
 _tq_paste "install's logs hint" "Check logs with:" "cd " "$TQ_OUT" "$T/server"
 
 # _tq_upgrade_setup <dir>: a --upgrade tree; TQ_SH is its install.sh.
@@ -3457,7 +3523,18 @@ TK_SUM=$(cksum < "$T/server/.env")
 _teof_signal "$T" "$T/docker.log" " up -d" FAKE_DOCKER_LOG="$T/docker.log" FAKE_UP_SLEEP=3 FAKE_SIGNS_IN=1 \
   FAKE_UP_KEYS="$T/keys" MEM0_MCP_PORT=6335 _UM_HEALTH_POLL_ATTEMPTS=1 -- --upgrade
 assert_eq "TK8: interrupted during the swap" "$TEOF_SEEN $TEOF_RC" "1 130"
+assert_contains "TK8: interrupted during the swap: says how to go back" "$TEOF_OUT" "Roll back:"
 assert_eq "TK8: the roll back command it prints works: .env is not touched" "$(cksum < "$T/server/.env")" "$TK_SUM"
+
+# During the conversion Qdrant is stopped, so "your running server is untouched" would be wrong.
+# This waits for a line of the script, which must not be held back until the end.
+T="$TMPROOT/tk8c"; _tk_setup "$T"; mkdir -p "$T/home"
+_teof_signal "$T" "$T/install.out" "[qdrant] Converting a copy of it." FAKE_DOCKER_LOG="$T/docker.log" FAKE_CONVERT_SLEEP=3 \
+  MEM0_MCP_PORT=6335 _UM_HEALTH_POLL_ATTEMPTS=1 -- --upgrade
+assert_eq "TK8: interrupted during the conversion" "$TEOF_SEEN $TEOF_RC" "1 130"
+assert_contains "TK8: interrupted during the conversion: says what to do" "$TEOF_OUT" "To finish, run this again."
+assert_not_contains "TK8: interrupted during the conversion: does not say untouched" "$TEOF_OUT" "untouched"
+assert_eq "TK8: interrupted during the conversion: nothing is swapped" "$(_ce_line "$T/docker.log" " up -d")" "0"
 
 # Once the password is saved the upgrade stands, so a signal offers no way back.
 T="$TMPROOT/tk8b"; _tk_setup "$T"
