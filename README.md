@@ -382,7 +382,7 @@ Published images: `ghcr.io/goldenwo/universal-memory-server` — semver tags (`X
 
 ### Crossing v1.33.0: the memory store is converted
 
-After v1.33.0 the compose file runs Qdrant 1.19.2, which no longer reads the format older versions stored memories in. So the first start after an update makes a converted copy of the memory store and uses that. There is nothing for you to do. It takes seconds, on a slow disk minutes, and can be interrupted: the next start begins again. `docker compose logs qdrant` shows how it went.
+After v1.33.0 the compose file runs Qdrant 1.19.2, which no longer reads the format older versions stored memories in. So the first start after an update makes a converted copy of the memory store and uses that. There is nothing for you to do. It takes seconds, on a slow disk minutes, and can be interrupted: the next start begins again. `--upgrade` says how it went; after a plain `docker compose up -d`, `docker compose logs qdrant` does.
 
 - **The old store is kept**, unchanged, as `server/data/qdrant/before-1.18-<time>`. Delete it once you have seen that your memories are there; until then the store takes about twice the space. If the disk is too full for the copy, Qdrant does not start, says so in its log, and the store stays as it was.
 - **Going back to v1.33.0** works as it is. **Never start v1.32.2 or an older checkout on a converted store:** its Qdrant shows the store as empty, without an error, and writes over your memories. Put the old store back first, in `server/` (with sudo on Linux). If there are several, take the oldest. It has nothing that was saved after the update:

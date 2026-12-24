@@ -372,6 +372,19 @@ _um_service_image() {
 	' || true
 }
 
+# Fetches the images of Qdrant and its converter. Before anything is stopped: a download that
+# fails later leaves less to go back to. Only when missing: an override file may name an image
+# that was built here. On failure returns 1, with the image's name in _UM_MISSING_IMAGE.
+_um_fetch_qdrant_images() {
+	local service
+	for service in qdrant qdrant-converter; do
+		_UM_MISSING_IMAGE=$(_um_service_image "$service")
+		if [ -n "$_UM_MISSING_IMAGE" ] && ! docker image inspect "$_UM_MISSING_IMAGE" >/dev/null 2>&1; then
+			_compose pull "$service" 2>&1 | sed 's/^/[compose] /' || return 1
+		fi
+	done
+}
+
 # A memory store that Qdrant 1.17 or older wrote is converted when the new qdrant container
 # starts (bin/qdrant-start.sh). This has it done before any container is replaced: the health
 # polls allow 3 minutes and a slow disk can need more, and if it fails, the old Qdrant is still
@@ -381,8 +394,10 @@ _um_convert_store() {
 	local cid out rc=0
 	cid=$(_compose ps -q qdrant 2>/dev/null | head -1 || true)
 	if [ -n "$cid" ] && [ "$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)" = "$(_um_service_image qdrant)" ]; then return 0; fi
+	trap 'printf "\n%s\n" "Interrupted while the memory store was being checked. No memories are lost, but Qdrant is stopped now. To finish, run this again." >&2; exit 130' INT TERM
 	# The store must not change while it is copied.
 	out=$(_compose stop qdrant 2>&1 && _compose run --rm -T qdrant true 2>&1) || rc=$?
+	trap 'exit 130' INT TERM
 	if [ "$rc" -eq 0 ]; then
 		printf '%s\n' "$out" | sed -n 's/^\[qdrant-start\]/[qdrant]/p'
 		return 0
@@ -1017,16 +1032,8 @@ if [ "${1:-}" = "--upgrade" ]; then
 			|| _ufail "Pull failed. The running server was NOT touched and is still serving.
   Confirm the tag exists: $_UPG_IMAGE"
 	fi
-	# A new checkout can bring new Qdrant images. Left to `up -d`, a failed
-	# download would come after the swap began, and the rollback needs them too.
-	# Only when missing: an override may name an image that was built here.
-	for _UPG_QDRANT in qdrant qdrant-converter; do
-		_UPG_QDRANT_IMAGE=$(_um_service_image "$_UPG_QDRANT")
-		if [ -n "$_UPG_QDRANT_IMAGE" ] && ! docker image inspect "$_UPG_QDRANT_IMAGE" >/dev/null 2>&1; then
-			_compose pull "$_UPG_QDRANT" 2>&1 | sed 's/^/[compose] /' \
-				|| _ufail "Could not fetch $_UPG_QDRANT_IMAGE. The running server was NOT touched and is still serving."
-		fi
-	done
+	_um_fetch_qdrant_images \
+		|| _ufail "Could not fetch $_UM_MISSING_IMAGE. The running server was NOT touched and is still serving."
 
 	# ── Step 3/5: PRE-FLIGHT (the load-bearing step) ─────────────────────────
 	echo ""
@@ -1096,8 +1103,6 @@ if [ "${1:-}" = "--upgrade" ]; then
 	# ── Step 4/5: swap ───────────────────────────────────────────────────────
 	echo ""
 	echo "[upgrade] Step 4/5 — swapping the container (compose owns ports/mounts/network)..."
-	_UPG_SWAPPED=1
-	_UPG_SWAP_RC=0
 	_um_ensure_history_dir
 	_uinfo "Checking the memory store. If the new Qdrant needs it converted, that takes seconds, on a slow disk minutes."
 	_UPG_CONVERT_RC=0
@@ -1110,6 +1115,9 @@ if [ "${1:-}" = "--upgrade" ]; then
   The server was not swapped, but its Qdrant is stopped, so it cannot reach the memories. None are lost.
   Fix the cause and re-run: bash server/install.sh --upgrade${_UPG_VERSION:+ $_UPG_VERSION}" ;;
 	esac
+	_UPG_SWAPPED=1
+	_UPG_SWAP_RC=0
+	trap _upg_on_interrupt INT TERM
 	_compose up -d 2>&1 | sed 's/^/[compose] /' || _UPG_SWAP_RC=$?
 
 	# ── Step 5/5: health-verify, else auto-rollback ──────────────────────────
@@ -2285,6 +2293,8 @@ else
 		fi
 	fi
 
+	_um_fetch_qdrant_images \
+		|| fail "Could not fetch $_UM_MISSING_IMAGE. Nothing was started, and a server already running is untouched."
 	info "Checking the memory store. If the new Qdrant needs it converted, that takes seconds, on a slow disk minutes."
 	_UM_CONVERT_RC=0
 	_um_convert_store || _UM_CONVERT_RC=$?

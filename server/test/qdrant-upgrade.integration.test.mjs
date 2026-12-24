@@ -150,9 +150,11 @@ function assertSame(now, before) {
   }, { missing: 0, added: 0, otherPayload: 0, otherVector: 0, counts: before.counts });
 }
 
-test('every entry of a 1.13.0 store is there after the upgrade, and the old store is kept', { skip: SKIP, timeout: 240_000 }, async (t) => {
+// The second is what v1.33.0 made of older stores: 1.17.1 converts most of one, and leaves RocksDB files.
+for (const versions of [['1.13.0'], ['1.13.0', '1.17.1']]) test(`every entry of a store from ${versions.join(', then ')} is there after the upgrade, and the old store is kept`, { skip: SKIP, timeout: 240_000 }, async (t) => {
   const s = await stack(t);
-  const before = await s.withImage('qdrant/qdrant:v1.13.0', async (q) => { await fill(q, s.saved); return read(q); });
+  let before;
+  for (const version of versions) before = await s.withImage(`qdrant/qdrant:v${version}`, async (q) => { if (!before) await fill(q, s.saved); return read(q); });
   assert.equal(Object.keys(before.entries).length, ENTRIES - 3 + 40);
 
   s.compose('up', '-d', 'qdrant');
@@ -170,7 +172,7 @@ test('every entry of a 1.13.0 store is there after the upgrade, and the old stor
 
   // The way back, as README.md has it: the old collections folder in place of the new one.
   s.compose('stop', 'qdrant');
-  assertSame(await s.withImage('qdrant/qdrant:v1.13.0', read, { collections: kept[0] }), before);
+  assertSame(await s.withImage(`qdrant/qdrant:v${versions.at(-1)}`, read, { collections: kept[0] }), before);
 });
 
 test('a store from 1.17.1 needs no conversion', { skip: SKIP, timeout: 240_000 }, async (t) => {

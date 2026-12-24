@@ -55,7 +55,7 @@ jobs:
   deps-guard:
     name: deps + patch integrity
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

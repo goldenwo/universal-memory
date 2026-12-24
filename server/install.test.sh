@@ -2626,6 +2626,10 @@ done
 #   FAKE_RUN_STDIN      file the check appends its stdin to (compose run reads it)
 #   FAKE_UP_STDIN       file `up -d`, and every docker call after it, appends its
 #                       stdin to (compose reads it when it has a question)
+#   FAKE_OLD_QDRANT     1: an older qdrant runs, and the images of the new one are missing
+#   FAKE_PULL_RC        exit code of `compose pull`
+#   FAKE_CONVERT_RC     exit code of the new qdrant's container, which converts the store
+#   FAKE_CONVERT_SAYS   its last line
 make_fake_docker_envcheck() {
   local dest="$1"
   mkdir -p "$dest"
@@ -2651,6 +2655,15 @@ if [[ "$args" == compose*" run "*"memory-server"* ]]; then
     *) echo "Error response from daemon: no such network" >&2 ;;
   esac
   exit "${FAKE_ENVCHECK_RC:-0}"
+fi
+if [ "${FAKE_OLD_QDRANT:-0}" = "1" ]; then
+  case "$args" in
+    *" config") printf '  %s:\n    image: %s\n' qdrant qdrant/qdrant:v1.19.2 qdrant-converter qdrant/qdrant:v1.17.1; exit 0 ;;
+    "image inspect "*) exit 1 ;;
+    *" pull "*) exit "${FAKE_PULL_RC:-0}" ;;
+    *".Config.Image"*) echo "qdrant/qdrant:v1.17.1"; exit 0 ;;
+    *" run "*" qdrant true") echo "[qdrant-start] ${FAKE_CONVERT_SAYS:-Converted.}"; exit "${FAKE_CONVERT_RC:-0}" ;;
+  esac
 fi
 if [[ "$args" == *"ps -q"* ]]; then echo "c0ffee1234ab"; exit 0; fi
 if [[ "$args" == *".RestartCount"* ]]; then echo "${FAKE_RESTART_COUNT:-0}"; exit 0; fi
@@ -2718,6 +2731,30 @@ for case in "3:predates the config check" "125:Could not run the config check" \
   assert_contains "TCE3 rc=$rc: says so" "$TCE3_OUT" "$want"
   if [ "$(_ce_line "$T/docker.log" " up -d")" -gt 0 ]; then pass "TCE3 rc=$rc: the stack starts"; else fail_test "TCE3 rc=$rc: the stack starts" "no up -d"; fi
 done
+
+echo ""
+echo "=== TCE3b: a new qdrant: fetch its images, stop the old one, convert, start ==="
+T="$TMPROOT/tce3b"; _ce_setup "$T"
+TCE3B_EXIT=0
+TCE3B_OUT=$(_ce_install "$T" FAKE_OLD_QDRANT=1) || TCE3B_EXIT=$?
+assert_exit_zero "TCE3b: install exits 0" "$TCE3B_EXIT"
+assert_contains "TCE3b: says that it converted" "$TCE3B_OUT" "[qdrant] Converted."
+assert_eq "TCE3b: in this order" \
+  "$(grep -oE 'pull qdrant(-converter)?$|stop qdrant$|run --rm -T qdrant true$|up -d' "$T/docker.log" | paste -sd, -)" \
+  "pull qdrant,pull qdrant-converter,stop qdrant,run --rm -T qdrant true,up -d"
+T="$TMPROOT/tce3b-pull"; _ce_setup "$T"
+TCE3B_EXIT=0
+TCE3B_OUT=$(_ce_install "$T" FAKE_OLD_QDRANT=1 FAKE_PULL_RC=1) || TCE3B_EXIT=$?
+assert_exit_nonzero "TCE3b: a failed download exits non-zero" "$TCE3B_EXIT"
+assert_contains "TCE3b: a failed download names the image" "$TCE3B_OUT" "Could not fetch qdrant/qdrant:v1.19.2"
+assert_eq "TCE3b: a failed download stops nothing" "$(_ce_line "$T/docker.log" " stop qdrant")" "0"
+T="$TMPROOT/tce3b-fail"; _ce_setup "$T"
+TCE3B_EXIT=0
+TCE3B_OUT=$(_ce_install "$T" FAKE_OLD_QDRANT=1 FAKE_CONVERT_RC=1 \
+  FAKE_CONVERT_SAYS="The conversion failed; the lines above say why. The memory store was not changed.") || TCE3B_EXIT=$?
+assert_exit_nonzero "TCE3b: a failed conversion exits non-zero" "$TCE3B_EXIT"
+assert_contains "TCE3b: a failed conversion starts the old qdrant again" "$(cat "$T/docker.log")" "ARGS=start c0ffee1234ab"
+assert_eq "TCE3b: a failed conversion starts nothing new" "$(_ce_line "$T/docker.log" " up -d")" "0"
 
 # The install path's health poll used the clock alone: a crash-looping server
 # cost 180 s and ended with no reason. It now shares --upgrade's poll, which

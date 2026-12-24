@@ -8,7 +8,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { tempDir } from './helpers/tmpdir.mjs';
 
@@ -68,6 +69,7 @@ const NEW_STORE = { ...REST, ...inside('collections', NEW) };
 // recovery mode it starts without opening the store.
 const fake117 = (log, does) => `#!${process.execPath}
 const fs = require('node:fs'), path = require('node:path');
+if (process.argv[2] === '--version') process.exit('${does}' === 'does not run' ? 134 : 0);
 const seg = path.join(process.env.QDRANT__STORAGE__STORAGE_PATH, 'collections/${SEGMENT}'), index = path.join(seg, 'payload_index');
 fs.appendFileSync('${log}', 'ran 1.17 on ' + process.env.QDRANT__SERVICE__HOST + '\\n');
 if ('${does}' === 'fails' || fs.existsSync(path.join(index, 'broken-map'))) { console.error('PANIC in 1.17'); process.exit(101); }
@@ -79,7 +81,8 @@ if ('${does}' !== 'skips' && !process.env.QDRANT__STORAGE__RECOVERY_MODE) {
   fs.writeFileSync(path.join(index, 'CURRENT'), 'MANIFEST-000001');
   fs.writeFileSync(path.join(index, 'config.json'), JSON.stringify({ storage_type: second && '${does}' !== 'stuck' ? 'gridstore' : 'rocks_db' }));
 }
-require('node:net').createServer((s) => s.destroy()).listen(Number(process.env.QDRANT__SERVICE__HTTP_PORT), process.env.QDRANT__SERVICE__HOST);
+if ('${does}' === 'hangs') setTimeout(() => process.exit(1), 3_000);
+else require('node:net').createServer((s) => s.destroy()).listen(Number(process.env.QDRANT__SERVICE__HTTP_PORT), process.env.QDRANT__SERVICE__HOST);
 if ('${does}' !== 'dies at once') process.on('SIGTERM', () => process.exit(0));
 `;
 
@@ -103,20 +106,32 @@ function container(files, { version = '1.19.2', official = true, does = 'convert
     program(at('converter/ld-linux-test.so.1'), '#!/bin/sh\nshift 2\nexec "$@"\n');
     program(at('converter/qdrant'), fake117(at('log'), does));
   }
+  if (does === 'has no room') program(at('path/df'), '#!/bin/sh\nprintf "Avail\\n0\\n"\n');
+  program(at('path/sleep'), '#!/bin/sh\n[ "$1" != 60 ] || { echo "paused" >> "$TEST_LOG"; exit; }\nexec /bin/sleep 0.05\n');
   return {
     at,
     store: at('store'),
-    async start({ env = {}, command = [] } = {}) {
-      fs.rmSync(at('log'), { force: true });
-      const run = spawnSync('bash', [SCRIPT, at('converter'), ...command], {
-        cwd: at('image'), encoding: 'utf8', timeout: 30_000,
+    /** Starts it and waits for the end. `during` gets the process once 1.17 runs. */
+    async start({ env = {}, command = [], during, keepLog } = {}) {
+      if (!keepLog) fs.rmSync(at('log'), { force: true });
+      const run = spawn('bash', [SCRIPT, at('converter'), ...command], {
+        cwd: at('image'), stdio: ['ignore', 'ignore', 'pipe'], timeout: 30_000,
         env: {
           ...process.env, PATH: `${at('path')}:${process.env.PATH}`, TEST_LOG: at('log'),
           QDRANT__STORAGE__STORAGE_PATH: at('store'), QDRANT__SERVICE__HTTP_PORT: String(await freePort()), ...env,
         },
       });
-      return { status: run.status, said: run.stderr, did: fs.existsSync(at('log')) ? fs.readFileSync(at('log'), 'utf8').trim().split('\n').map((l) => l.trim()) : [] };
+      let said = '';
+      run.stderr.on('data', (text) => { said += text; });
+      const end = once(run, 'exit');
+      if (during) {
+        while (!this.did().length && run.exitCode === null) await new Promise((resolve) => setTimeout(resolve, 20));
+        await during(run);
+      }
+      const [status] = await end;
+      return { status, said, did: this.did() };
     },
+    did: () => (fs.existsSync(at('log')) ? fs.readFileSync(at('log'), 'utf8').trim().split('\n').map((l) => l.trim()) : []),
     kept: () => fs.readdirSync(at('store')).filter((name) => name.startsWith('before-1.18-')),
     now: () => filesOf(at('store'), /^before-1\.18-/),
   };
@@ -213,14 +228,50 @@ test('1.17 ending at once on the signal to stop is no failure', options, async (
 });
 
 test('a conversion that fails leaves the store as it was and starts nothing', options, async () => {
-  for (const does of ['fails', 'skips', 'stuck', 'is missing']) {
+  const [ran] = RUNS;
+  for (const [does, did] of [['fails', [ran]], ['skips', [ran, ran]], ['stuck', [ran, ran]], ['is missing', []], ['does not run', []], ['has no room', []]]) {
     const c = container(OLD_STORE, { does });
-    const run = await c.start();
-    assert.notEqual(run.status, 0, does);
-    assert.ok(!run.did.some((line) => line.startsWith('started')), `1.17 ${does}: Qdrant must not open the old store`);
-    assert.match(run.said, /The memory store was not changed/, does); // install.sh looks for this
-    assert.deepEqual(filesOf(c.store), OLD_STORE, does);
+    // As a service it pauses, because Docker starts it again at once. install.sh gives a command.
+    for (const [command, pause] of [[[], ['paused']], [['touch', 'started'], []]]) {
+      const run = await c.start({ command });
+      assert.notEqual(run.status, 0, does);
+      assert.deepEqual(run.did, [...did, ...pause], `1.17 ${does}: Qdrant must not open the old store`);
+      assert.equal(fs.existsSync(c.at('image/started')), false, does);
+      assert.match(run.said, /The memory store was not changed/, does); // install.sh looks for this
+      assert.deepEqual(filesOf(c.store), OLD_STORE, does);
+    }
   }
+});
+
+test('a signal ends the conversion at once and leaves the store as it was', options, async () => {
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    const c = container(OLD_STORE, { does: 'hangs' });
+    const run = await c.start({ during: (process) => process.kill(signal) });
+    assert.equal(run.status, 130, signal);
+    assert.deepEqual(run.did, RUNS.slice(1), signal);
+    assert.match(run.said, /The memory store was not changed/, signal);
+    assert.deepEqual(filesOf(c.store), OLD_STORE, signal);
+  }
+});
+
+test('of two starts at once, the second waits and finds the store converted', options, async () => {
+  const c = container(OLD_STORE);
+  let second;
+  const first = await c.start({ during: () => { second = c.start({ keepLog: true }); } });
+  assert.equal(first.status, 0, first.said);
+  const { status, said } = await second;
+  assert.equal(status, 0, said);
+  assert.match(said, /Another start is working on this memory store/);
+  assert.deepEqual(c.did().filter((line) => line.startsWith('ran')), RUNS);
+  assertConverted(c);
+});
+
+test('a file system without locks is no reason not to start', options, async () => {
+  const c = container(OLD_STORE);
+  program(c.at('path/flock'), '#!/bin/sh\nexit 71\n');
+  const run = await c.start();
+  assert.equal(run.status, 0, run.said);
+  assertConverted(c);
 });
 
 test('a start after an interruption begins again or finishes, wherever it stopped', options, async () => {
