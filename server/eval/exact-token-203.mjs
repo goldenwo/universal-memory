@@ -69,6 +69,7 @@ import {
   decideVerdict, dedupe, derange, dfBandKey, heldOutDeltas, mcnemarExactP, mean, recallAt, reciprocalRank,
   resultSchema, scramble, writeAllowlisted,
 } from './lib/exact-token-203-score.mjs';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 export const SUBCOMMANDS = Object.freeze(['build', 'calibrate', 'freeze-check', 'score']);
 const REPO_DIR = fileURLToPath(new URL('../..', import.meta.url));
@@ -212,17 +213,16 @@ function realLlm(rule, env) {
 async function openQdrantIndex(points, rule, { env }) {
   const dims = rule.corpus.embedder.dims;
   if (!points.every((p) => Array.isArray(p.vector) && p.vector.length === dims)) throw codeErr('corpus-malformed');
-  const host = env.QDRANT_HOST ?? 'localhost';
-  const port = parseInt(env.EVAL_QDRANT_PORT ?? '6533', 10);
+  // The version is checked against the rule below; skip the client's own warning.
+  const { client, host, port, vectorStore } = await connectQdrant({
+    env, port: parseInt(env.EVAL_QDRANT_PORT ?? '6533', 10), checkCompatibility: false,
+  });
   let version;
   try {
     version = (await (await fetch(`http://${host}:${port}/`)).json())?.version;
   } catch {
     throw codeErr('index-open-failed');
   }
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
-  // The version is checked against the rule below; skip the client's own warning.
-  const client = new QdrantClient({ host, port, checkCompatibility: false });
   const collection = `eval_et203_${process.pid}_${Date.now()}`;
   if (!/^eval_et203_/.test(collection) || collection === (env.QDRANT_COLLECTION ?? 'memories')) throw codeErr('index-open-failed');
   try {
@@ -246,7 +246,7 @@ async function openQdrantIndex(points, rule, { env }) {
     const memory = wrapMem0Read(new Memory({
       embedder: getEmbedderConfig(env),
       llm: getFactsLlmConfig(env),
-      vectorStore: { provider: 'qdrant', config: { host, port, collectionName: collection } },
+      vectorStore: vectorStore(collection),
     }));
     return { doSearch, memory, count, qdrantVersion: version, close: () => client.deleteCollection(collection).catch(() => {}) };
   } catch (e) {

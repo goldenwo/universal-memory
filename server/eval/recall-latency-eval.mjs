@@ -60,6 +60,7 @@ import { writeFile, mkdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 export const FIXTURE_PROJECT = 'bench-recall-latency';
 const DEFAULT_BASE = 'http://127.0.0.1:6335';
@@ -282,10 +283,7 @@ async function runTimedSearches(base, queries, n, paceMs = 0) {
 /** Delete every qdrant point tagged FIXTURE_PROJECT from the live `memories` collection. Best-effort — logs and continues on failure. */
 async function cleanupQdrant() {
   try {
-    const { QdrantClient } = await import('@qdrant/js-client-rest');
-    const host = process.env.QDRANT_HOST ?? 'localhost';
-    const port = Number.parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-    const client = new QdrantClient({ host, port });
+    const { client } = await connectQdrant();
     await client.delete('memories', {
       wait: true,
       filter: { must: [{ key: 'project', match: { value: FIXTURE_PROJECT } }] },
@@ -298,10 +296,7 @@ async function cleanupQdrant() {
 
 async function countMemories() {
   try {
-    const { QdrantClient } = await import('@qdrant/js-client-rest');
-    const host = process.env.QDRANT_HOST ?? 'localhost';
-    const port = Number.parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-    const client = new QdrantClient({ host, port });
+    const { client } = await connectQdrant();
     return await client.count('memories', { exact: true }).then((r) => r.count).catch(() => null);
   } catch {
     return null;

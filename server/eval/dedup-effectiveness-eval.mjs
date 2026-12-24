@@ -56,6 +56,7 @@
 import { fileURLToPath } from 'node:url';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 export const FIXTURE_PROJECT = 'bench-dedup-effectiveness';
 const DEFAULT_BASE = 'http://127.0.0.1:6335';
@@ -170,12 +171,11 @@ async function preflightHealth(base) {
 }
 
 /** Guard: refuse to run against a populated collection. This rig targets a scratch dev qdrant. */
-async function preflightScratchGuard() {
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
-  const host = process.env.QDRANT_HOST ?? 'localhost';
-  const port = Number.parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-  const client = new QdrantClient({ host, port });
-  const count = await client.count('memories', { exact: true }).then((r) => r.count).catch(() => null);
+export async function preflightScratchGuard() {
+  const { client } = await connectQdrant();
+  // Only a missing collection counts as empty: a refused or failed read must stop the run.
+  const count = await client.count('memories', { exact: true }).then((r) => r.count)
+    .catch((e) => { if (e?.status === 404) return null; throw e; });
   if (count === null) return { client, count: 0 }; // collection doesn't exist yet — nothing to guard against
   if (count > MAX_COLLECTION_POINTS) {
     console.error(

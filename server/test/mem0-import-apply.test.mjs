@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { parseArgs, runDump, runJudge, runApplyPreflights, runApplyWrite, ensureImportCollection, isTransientQdrant, withQdrantRetry } from '../../cli/mem0-import.mjs';
 import { parseManifest, serializeManifest } from '../../cli/lib/mem0-import-manifest.mjs';
+import { qdrantConnection } from '../lib/qdrant-connection.mjs';
 import { tempDir } from './helpers/tmpdir.mjs';
 
 // The live write-loop test runs only with UM_LIVE_TESTS=1 (mirrors cli/test/reindex-e2e),
@@ -11,8 +12,6 @@ import { tempDir } from './helpers/tmpdir.mjs';
 // (@qdrant/js-client-rest, reindex/createMemoryInstance) are dynamic-imported INSIDE the
 // gated test so this file loads cleanly offline (where those deps aren't on cli/'s path).
 const LIVE_SKIP = !process.env.UM_LIVE_TESTS;
-const QHOST = process.env.QDRANT_HOST || 'localhost';
-const QPORT = parseInt(process.env.QDRANT_PORT || '6333', 10);
 
 test('parseArgs reads stage + workdir + manifest', () => {
   const a = parseArgs(['--apply', '--workdir', '/tmp/imp', '--manifest', '/tmp/imp/m.jsonl']);
@@ -299,7 +298,7 @@ test('apply write loop: idempotent, lane-tagged, reconciles drops', { skip: LIVE
   const collection = `eval_import_${Date.now()}`;
   const env = { ...process.env, QDRANT_COLLECTION: collection, MEM0_USER_ID: 'import-test-user' };
   const memory = await createMemoryInstance({ env, collection });
-  const qc = new QdrantClient({ host: QHOST, port: QPORT });
+  const qc = new QdrantClient(qdrantConnection());
   const userId = 'import-test-user';
   const rows1 = [
     // k1 is phrased near a `work` taxonomy exemplar so it classifies robustly (~0.59 ≫

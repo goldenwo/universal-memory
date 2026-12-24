@@ -36,6 +36,7 @@ import { IDENTIFIER_RX, MIN_IDENT_LEN } from '../lib/query-shape.mjs';
 import { isRecallable } from '../lib/recallable.mjs';
 import { isSystemDoc } from '../lib/system-docs.mjs';
 import { requestParams, defaults } from '../lib/provider/openai.mjs';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 // ─── FROZEN ACCEPT RULE (spec §5.3) — do not edit after a number is observed ───
 const GATES = {
@@ -297,10 +298,7 @@ async function main() {
   log(`\n=== #188 exact-token gap — corpus ${points.length} points (hash ${corpusHash}) ===`);
 
   // ── clone into a LOCAL scratch qdrant (spec §6.1) ──
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
-  const host = process.env.QDRANT_HOST ?? 'localhost';
-  const port = parseInt(process.env.EVAL_QDRANT_PORT ?? '6533', 10);
-  const client = new QdrantClient({ host, port });
+  const { client, host, port, vectorStore } = await connectQdrant({ port: parseInt(process.env.EVAL_QDRANT_PORT ?? '6533', 10) });
   const collection = `eval_exact_token_${process.pid}`;
   const configured = process.env.QDRANT_COLLECTION ?? 'memories';
   // Guard 1: scratch safety.
@@ -352,17 +350,18 @@ async function main() {
 
     // ── arms ──
     const { Memory } = await import('../lib/mem0.mjs');
+    const { wrapMem0Read } = await import('../lib/mem0-read.mjs');
     const { getEmbedderConfig } = await import('../lib/embed.mjs');
     const { getFactsLlmConfig } = await import('../lib/facts.mjs');
     process.env.MEM0_USER_ID = 'golden';
     process.env.UM_TEMPORAL_DECAY = 'false';
     process.env.UM_BOUNCER_ENABLED = 'false';
     const { doSearch } = await import('../mem0-mcp-http.mjs');
-    const memory = new Memory({
+    const memory = wrapMem0Read(new Memory({ // as the server does
       embedder: getEmbedderConfig(process.env),
       llm: getFactsLlmConfig(process.env),
-      vectorStore: { provider: 'qdrant', config: { host, port, collectionName: collection } },
-    });
+      vectorStore: vectorStore(collection),
+    }));
 
     // Pipeline health BEFORE scoring — a broken pipeline must fail loudly, not read as "no gap".
     const probe = await verbatimProbe(doSearch, memory, points);

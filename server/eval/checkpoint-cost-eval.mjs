@@ -49,6 +49,7 @@
 import { fileURLToPath } from 'node:url';
 import { writeFile, mkdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 export const FIXTURE_PROJECT_PREFIX = 'bench-checkpoint-cost';
 const DEFAULT_BASE = 'http://127.0.0.1:6335';
@@ -213,10 +214,7 @@ async function runIteration(base, i) {
 /** Delete every qdrant point tagged with ANY of the N iteration projects, from the live `memories` collection. Best-effort — logs and continues on failure. */
 async function cleanupQdrant(n) {
   try {
-    const { QdrantClient } = await import('@qdrant/js-client-rest');
-    const host = process.env.QDRANT_HOST ?? 'localhost';
-    const port = Number.parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-    const client = new QdrantClient({ host, port });
+    const { client } = await connectQdrant();
     // One delete with a should-clause per iteration project (exact-value match
     // only — never a prefix wildcard, so no other project can be swept in).
     await client.delete('memories', {

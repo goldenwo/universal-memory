@@ -13,22 +13,20 @@
 // and refuses to SEED without an explicit --yes, printing the resolved target first (code review
 // 2026-09-04: it writes recallable dated points into whatever collection/userId the env names).
 
-import { QdrantClient } from '@qdrant/js-client-rest';
 import { Memory } from '../../lib/mem0.mjs';
 import { wrapMem0Read } from '../../lib/mem0-read.mjs';
 import { umAdd } from '../../lib/add.mjs';
 import { getEmbedderConfig } from '../../lib/embed.mjs';
 import { getFactsLlmConfig } from '../../lib/facts.mjs';
+import { connectQdrant } from './qdrant.mjs';
 
 const PROJECT = '297-positive-control';
-const host = process.env.QDRANT_HOST ?? 'localhost';
-const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
+const { client, host, port, vectorStore } = await connectQdrant({ checkCompatibility: false });
 const collection = process.env.QDRANT_COLLECTION || 'memories';
 const userId = process.env.MEM0_USER_ID;
 if (!['localhost', '127.0.0.1'].includes(host)) throw new Error(`refusing: QDRANT_HOST=${host} is not loopback`);
 if (!userId) throw new Error('MEM0_USER_ID is required');
 
-const client = new QdrantClient({ host, port, checkCompatibility: false });
 const filter = { must: [{ key: 'project', match: { value: PROJECT } }, { key: 'userId', match: { value: userId } }] };
 
 if (process.argv.includes('--cleanup')) {
@@ -51,7 +49,7 @@ if (!argv.includes('--yes')) {
 const memory = wrapMem0Read(new Memory({
   embedder: getEmbedderConfig(process.env),
   llm: getFactsLlmConfig(process.env),
-  vectorStore: { provider: 'qdrant', config: { host, port, collectionName: collection } },
+  vectorStore: vectorStore(collection),
 }));
 const now = Date.now();
 let stored = 0;

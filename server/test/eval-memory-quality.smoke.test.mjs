@@ -23,6 +23,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { QdrantClient } from '@qdrant/js-client-rest';
 import { runOnce } from '../eval/memory-quality-eval.mjs';
+import { qdrantConnection } from '../lib/qdrant-connection.mjs';
 
 // Needs BOTH real qdrant AND a real OpenAI key (real embed + the contradiction judge). CI's
 // "Run server unit tests" step sets UM_QDRANT_INTEGRATION but deliberately NOT OPENAI_API_KEY — the
@@ -36,8 +37,6 @@ import { runOnce } from '../eval/memory-quality-eval.mjs';
 // resolveApiKey (UM_OPENAI_API_KEY first).
 const SKIP = !process.env.UM_QDRANT_INTEGRATION
   || !(process.env.UM_OPENAI_API_KEY || process.env.OPENAI_API_KEY);
-const QDRANT_HOST = process.env.QDRANT_HOST ?? 'localhost';
-const QDRANT_PORT = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
 
 // Tiny inline fixtures. For the SMOKE we only need the join + wiring to work, so the
 // recall query may be lexically close to its target (de-leak rigor is a Phase-3 fixture
@@ -69,7 +68,7 @@ const STALENESS_ROWS = [
 ];
 
 test('mq-eval smoke: recall join + staleness detector path + isolation', { skip: SKIP }, async () => {
-  const client = new QdrantClient({ host: QDRANT_HOST, port: QDRANT_PORT });
+  const client = new QdrantClient(qdrantConnection());
 
   // Isolation invariant: capture the real `memories` point-count before the run.
   let before = null;

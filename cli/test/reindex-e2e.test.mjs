@@ -25,6 +25,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { qdrantConnection } from '../../server/lib/qdrant-connection.mjs';
 import { tempDir } from '../../server/test/helpers/tmpdir.mjs';
 
 const SKIP = !process.env.UM_LIVE_TESTS;
@@ -112,22 +113,23 @@ function spawnReindexCli(args, env) {
   return { child, done, getStdout: () => stdoutBuf, getStderr: () => stderrBuf };
 }
 
+function askQdrant(pathname, { headers, ...init } = {}) {
+  const qdrant = qdrantConnection();
+  return fetch(`http://${qdrant.host}:${qdrant.port}${pathname}`, { ...init, headers: { ...headers, ...qdrant.headers } });
+}
+
 /**
  * Curl Qdrant's collection list and assert the new collection landed.
  */
 async function fetchCollections() {
-  const host = process.env.QDRANT_HOST || 'localhost';
-  const port = process.env.QDRANT_PORT || '6333';
-  const res = await fetch(`http://${host}:${port}/collections`);
+  const res = await askQdrant('/collections');
   if (!res.ok) throw new Error(`qdrant /collections HTTP ${res.status}`);
   const json = await res.json();
   return json.result?.collections?.map((c) => c.name) || [];
 }
 
 async function fetchPointCount(collection) {
-  const host = process.env.QDRANT_HOST || 'localhost';
-  const port = process.env.QDRANT_PORT || '6333';
-  const res = await fetch(`http://${host}:${port}/collections/${collection}/points/count`, {
+  const res = await askQdrant(`/collections/${collection}/points/count`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ exact: true }),
@@ -137,9 +139,7 @@ async function fetchPointCount(collection) {
 }
 
 async function fetchAliasTarget(alias) {
-  const host = process.env.QDRANT_HOST || 'localhost';
-  const port = process.env.QDRANT_PORT || '6333';
-  const res = await fetch(`http://${host}:${port}/aliases`);
+  const res = await askQdrant('/aliases');
   if (!res.ok) throw new Error(`qdrant /aliases HTTP ${res.status}`);
   const json = await res.json();
   const found = (json.result?.aliases || []).find((a) => a.alias_name === alias);

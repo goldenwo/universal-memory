@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { crossSessionRecall, loadFixtureJsonl } from './memory-quality-eval.mjs';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 const EVAL_USER = 'um-xs-eval';
 const VECTOR_DIM = 1536;
@@ -52,22 +53,16 @@ function parseArgs(argv) {
   return a;
 }
 
-async function connectQdrant() {
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
-  const host = process.env.QDRANT_HOST ?? 'localhost';
-  const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-  return { client: new QdrantClient({ host, port }), host, port };
-}
-
-async function makeMemory(host, port, collectionName) {
+async function makeMemory(vectorStore) {
   const { Memory } = await import('../lib/mem0.mjs');
+  const { wrapMem0Read } = await import('../lib/mem0-read.mjs');
   const { getEmbedderConfig } = await import('../lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../lib/facts.mjs');
-  return new Memory({
+  return wrapMem0Read(new Memory({ // as the server does
     embedder: getEmbedderConfig(process.env),
     llm: getFactsLlmConfig(process.env),
-    vectorStore: { provider: 'qdrant', config: { host, port, collectionName } },
-  });
+    vectorStore,
+  }));
 }
 
 const countMemories = (client) => client.count('memories', { exact: true }).then((r) => r.count).catch(() => null);
@@ -75,14 +70,14 @@ const countMemories = (client) => client.count('memories', { exact: true }).then
 async function seedPhase({ fixturePath, manifestPath }) {
   pinEnvAndRequireKey(`--seed ${fixturePath} --manifest ${manifestPath}`);
   const rows = await loadFixtureJsonl(fixturePath);
-  const { client, host, port } = await connectQdrant();
+  const { client, host, port, vectorStore } = await connectQdrant();
   const { umAdd } = await import('../lib/add.mjs');
   const collection = `${SCRATCH_PREFIX}${new Date().toISOString().slice(0, 10)}_${process.pid}`;
   assertScratchSafe(collection);
   const before = await countMemories(client);
   try { await client.deleteCollection(collection); } catch (e) { if (e?.status !== 404) throw e; }
   await client.createCollection(collection, { vectors: { size: VECTOR_DIM, distance: 'Cosine' } });
-  const memory = await makeMemory(host, port, collection);
+  const memory = await makeMemory(vectorStore(collection));
   for (const r of rows) {
     await umAdd({ memory, text: r.session_summary, userId: EVAL_USER, infer: false, surface: 'eval', metadata: { lane: r.lane }, _qdrantClient: client });
   }
@@ -104,9 +99,9 @@ async function recallPhase({ manifestPath, outPath }) {
   pinEnvAndRequireKey(`--recall ${manifestPath}`);
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   assertScratchSafe(manifest.collection);
-  const { client } = await connectQdrant();
+  const { client, vectorStore } = await connectQdrant({ host: manifest.host, port: manifest.port });
   const { doSearch } = await import('../mem0-mcp-http.mjs');
-  const memory = await makeMemory(manifest.host, manifest.port, manifest.collection);
+  const memory = await makeMemory(vectorStore(manifest.collection));
   const before = await countMemories(client);
   let result;
   try {

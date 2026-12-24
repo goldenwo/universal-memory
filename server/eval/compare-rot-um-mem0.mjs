@@ -41,6 +41,7 @@ import {
   survivorIdentityViolations, resurrectionScan, aggregateRotByDepth,
   gapByDepth, rungValidity, judgeConfidenceByCycle, formatRotSweep, calibrationBand,
 } from './lib/rot.mjs';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 const EVAL_USER = 'um-rot-cmp-eval';
 const VECTOR_DIM = 1536;                  // text-embedding-3-small
@@ -109,7 +110,7 @@ async function main() {
   const { armsUm } = parseArms(process.argv);
 
   const { Memory } = await import('../lib/mem0.mjs');
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
+  const { wrapMem0Read } = await import('../lib/mem0-read.mjs');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
   const { detectContradictionsInBatch } = await import('../lib/contradiction-batch.mjs');
@@ -117,18 +118,16 @@ async function main() {
   const { getEmbedderConfig } = await import('../lib/embed.mjs');
   const { getFactsLlmConfig } = await import('../lib/facts.mjs');
 
-  const host = process.env.QDRANT_HOST ?? 'localhost';
-  const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-  const client = new QdrantClient({ host, port });
+  const { client, vectorStore } = await connectQdrant();
   const rid = `${process.pid}`;
 
   const makeMem = (collectionName) => new Memory({
     embedder: getEmbedderConfig(process.env),
     llm: getFactsLlmConfig(process.env),
-    vectorStore: { provider: 'qdrant', config: { host, port, collectionName } },
+    vectorStore: vectorStore(collectionName),
   });
   const ensure = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch (e) { if (e?.status !== 404) throw e; } await client.createCollection(c, { vectors: { size: VECTOR_DIM, distance: 'Cosine' } }); };
-  const drop = async (c) => { assertScratchSafe(c); try { await client.deleteCollection(c); } catch { /* ignore */ } };
+  const drop = async (c) => { assertScratchSafe(c); for (const name of [c, `${c}_entities`]) { try { await client.deleteCollection(name); } catch { /* ignore */ } } }; // mem0's add() makes the second one
 
   const fixturePath = fileURLToPath(new URL('./rot-set.jsonl', import.meta.url));
   const rows = await loadFixtureJsonl(fixturePath);
@@ -143,7 +142,8 @@ async function main() {
   async function umChain(row, idx) {
     const col = `${SCRATCH_PREFIX}um_${rid}_${idx}`;
     await ensure(col); created.add(col);
-    const mem = makeMem(col);
+    const mem = wrapMem0Read(makeMem(col)); // as the server does; the mem0 arm stays bare
+    await mem.getAll({ filters: { user_id: EVAL_USER }, topK: 1 }); // waits for mem0's start-up, which would make col again after drop()
     const ids = [];                 // factIdx → qdrant point id
     const perCycle = [];            // {cycle, event, firedPath, fired, confidence|null}
     const snapshots = [];           // {depth, pointStatuses, staleSurvivors, latestCurrent, retrieval}

@@ -48,6 +48,7 @@ import { wrapMem0Read, FULL_SCAN_LIMIT } from '../lib/mem0-read.mjs';
 import { percentile, summarize } from './lib/stats.mjs';
 import { TAU_ANSWER } from '../lib/answer-grader.mjs';
 import { autoSupersedeJudgeThreshold } from '../lib/supersede.mjs';
+import { connectQdrant } from './lib/qdrant.mjs';
 
 // ---------------------------------------------------------------------------
 // PURE scoring functions (no I/O) — unit-tested directly.
@@ -2426,7 +2427,6 @@ async function runOnceDecayPinned({ recallRows = [], stalenessRows = [], noAnswe
 
   // --- lazy imports (none touch an SDK at module top) ---
   const { Memory } = await import('../lib/mem0.mjs');
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
   const { detectContradictionsInBatch } = await import('../lib/contradiction-batch.mjs');
@@ -2436,9 +2436,7 @@ async function runOnceDecayPinned({ recallRows = [], stalenessRows = [], noAnswe
   const { NOOP_METRICS, umAnswerGradedTotal } = await import('../lib/metrics.mjs');
   const { cosineStrict } = await import('../lib/vector.mjs');
 
-  const host = process.env.QDRANT_HOST ?? 'localhost';
-  const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-  const client = new QdrantClient({ host, port });
+  const { client, vectorStore } = await connectQdrant();
 
   const rid = runid ?? `${process.pid}`;
   const recallCol = `${SCRATCH_PREFIX}recall_${isoDate()}_${rid}`;
@@ -2452,7 +2450,7 @@ async function runOnceDecayPinned({ recallRows = [], stalenessRows = [], noAnswe
   const makeMemory = (collectionName) => wrapMem0Read(new Memory({
     embedder: getEmbedderConfig(process.env),
     llm: getFactsLlmConfig(process.env),
-    vectorStore: { provider: 'qdrant', config: { host, port, collectionName } },
+    vectorStore: vectorStore(collectionName),
   }));
 
   const cost = { embedTokensIn: 0, embedTokensOut: 0, embedCostUsd: 0 };
@@ -2613,7 +2611,6 @@ async function runCorpusSweepDecayPinned({ recallRows = [], sweepSizes, seed = 0
   process.env.UM_LANE_CLASSIFIER_ENABLED = 'true';
 
   const { Memory } = await import('../lib/mem0.mjs');
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
   const { umAdd } = await import('../lib/add.mjs');
   const { doSearch } = await import('../mem0-mcp-http.mjs');
   const { embed, getEmbedderConfig } = await import('../lib/embed.mjs');
@@ -2622,16 +2619,14 @@ async function runCorpusSweepDecayPinned({ recallRows = [], sweepSizes, seed = 0
   const { cosineStrict } = await import('../lib/vector.mjs');
   const { lanesFromRows, generateDistractors } = await import('./lib/corpus-distractors.mjs');
 
-  const host = process.env.QDRANT_HOST ?? 'localhost';
-  const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-  const client = new QdrantClient({ host, port });
+  const { client, vectorStore } = await connectQdrant();
   // #231: wrapMem0Read mirrors production initMemory — .search routes
   // through the native read (mem0 3.x's search validator cannot scope UM's
   // camelCase payloads; spec D8).
   const makeMemory = (collectionName) => wrapMem0Read(new Memory({
     embedder: getEmbedderConfig(process.env),
     llm: getFactsLlmConfig(process.env),
-    vectorStore: { provider: 'qdrant', config: { host, port, collectionName } },
+    vectorStore: vectorStore(collectionName),
   }));
 
   const targetCount = recallRows.reduce((n, r) => n + (r.seed_facts?.length ?? 0), 0);
@@ -2714,7 +2709,6 @@ async function runCorpusSweepDecayPinned({ recallRows = [], sweepSizes, seed = 0
  * LIVE layer — no unit test; scratch-isolated; 'memories' asserted untouched.
  */
 export async function runStorageSweep({ recallRows = [], storageSizes, dim = VECTOR_DIM, seed = 0, runid } = {}) {
-  const { QdrantClient } = await import('@qdrant/js-client-rest');
   const { randomUUID } = await import('node:crypto');
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
@@ -2726,9 +2720,7 @@ export async function runStorageSweep({ recallRows = [], storageSizes, dim = VEC
     DEFAULT_INDEXING_THRESHOLD, DEFAULT_HNSW_M,
   } = await import('./lib/storage-model.mjs');
 
-  const host = process.env.QDRANT_HOST ?? 'localhost';
-  const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-  const client = new QdrantClient({ host, port });
+  const { client } = await connectQdrant();
 
   const lanes = lanesFromRows(recallRows);
   if (lanes.length === 0) throw new Error('runStorageSweep: no lanes from --recall fixture (need synthetic text source)');
@@ -2877,7 +2869,6 @@ async function cliMain() {
     process.env.UM_LANE_CLASSIFIER_ENABLED = 'true';
 
     const { Memory } = await import('../lib/mem0.mjs');
-    const { QdrantClient } = await import('@qdrant/js-client-rest');
     const { umAdd } = await import('../lib/add.mjs');
     const { doSearch } = await import('../mem0-mcp-http.mjs');
     const { embed, getEmbedderConfig } = await import('../lib/embed.mjs');
@@ -2892,9 +2883,7 @@ async function cliMain() {
     const decayPolicy = args.decayPolicy ?? 'relative';
 
     const rows = await loadFixtureJsonl(args.recall ?? UNDATED_ARM.fixture);
-    const host = process.env.QDRANT_HOST ?? 'localhost';
-    const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-    const client = new QdrantClient({ host, port });
+    const { client, vectorStore } = await connectQdrant();
     const collection = `${SCRATCH_PREFIX}undated_${isoDate()}_${args.seed ?? process.pid}`;
 
     const memoriesBefore = await countPoints(client, 'memories');
@@ -2905,7 +2894,7 @@ async function cliMain() {
       const memory = wrapMem0Read(new Memory({
         embedder: getEmbedderConfig(process.env),
         llm: getFactsLlmConfig(process.env),
-        vectorStore: { provider: 'qdrant', config: { host, port, collectionName: collection } },
+        vectorStore: vectorStore(collection),
       }));
       result = await runUndatedArm({
         rows, collection, decay: true,
@@ -2979,7 +2968,6 @@ async function cliMain() {
     process.env.UM_LANE_CLASSIFIER_ENABLED = 'true';
 
     const { Memory } = await import('../lib/mem0.mjs');
-    const { QdrantClient } = await import('@qdrant/js-client-rest');
     const { umAdd } = await import('../lib/add.mjs');
     const { doSearch } = await import('../mem0-mcp-http.mjs');
     const { embed, getEmbedderConfig } = await import('../lib/embed.mjs');
@@ -2995,9 +2983,7 @@ async function cliMain() {
 
     const rows = await loadFixtureJsonl(args.recall ?? WINDOW_ARM.fixture);
     const now = Date.now(); // pinned once (the one-clock guard) — recorded in the artifact
-    const host = process.env.QDRANT_HOST ?? 'localhost';
-    const port = parseInt(process.env.QDRANT_PORT ?? '6333', 10);
-    const client = new QdrantClient({ host, port });
+    const { client, vectorStore } = await connectQdrant();
     const collection = `${SCRATCH_PREFIX}window_${isoDate()}_${args.seed ?? process.pid}`;
 
     const memoriesBefore = await countPoints(client, 'memories');
@@ -3008,7 +2994,7 @@ async function cliMain() {
       const memory = wrapMem0Read(new Memory({
         embedder: getEmbedderConfig(process.env),
         llm: getFactsLlmConfig(process.env),
-        vectorStore: { provider: 'qdrant', config: { host, port, collectionName: collection } },
+        vectorStore: vectorStore(collection),
       }));
       result = await runWindowArm({
         rows, collection, decay: decayArg, now,
