@@ -1378,7 +1378,7 @@ _t21c
 assert_exit_zero "T21c: exits 0" "$T21C_EXIT"
 assert_contains "T21c: says that it converted, and where the old store is" "$T21C_OUT" "The old store is before-1.18-X"
 T21C_ORDER="$(_t21c_at ' stop qdrant ') $(_t21c_at ' run --rm -T qdrant true ') $(_t21c_at ' up -d')"
-if [[ "$T21C_ORDER" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] && [ "$T21C_ORDER" = "$(tr ' ' '\n' <<<"$T21C_ORDER" | sort -n | paste -sd' ')" ]; then
+if [[ "$T21C_ORDER" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] && [ "$T21C_ORDER" = "$(tr ' ' '\n' <<<"$T21C_ORDER" | sort -n | paste -sd' ' -)" ]; then
   pass "T21c: stops the old qdrant, converts, then swaps"
 else
   fail_test "T21c: stops the old qdrant, converts, then swaps" "stop/convert/up at: $T21C_ORDER"
