@@ -1029,8 +1029,12 @@ fi
 #   FAKE_SIGNS_IN      1 ⇒ the target image can sign in to Qdrant with a password
 #   FAKE_UP_KEYS       file to append the Qdrant password each `compose up -d` would use to:
 #                      "<the shell's, or unset> <the one in .env, or none>"
-#   FAKE_QDRANT_MISSING  1 ⇒ the qdrant image is not on this machine yet
+#   FAKE_QDRANT_MISSING  1 ⇒ the images of qdrant and its converter are not on this machine yet
 #   FAKE_QDRANT_PULL_RC  non-zero ⇒ `compose pull qdrant` fails
+#   FAKE_CONVERTER_PULL_RC  non-zero ⇒ `compose pull qdrant-converter` fails
+#   FAKE_QDRANT_TAG    image tag reported for the running qdrant container (default: an older one)
+#   FAKE_CONVERT_RC    exit code of the new qdrant's container, which converts the store
+#   FAKE_CONVERT_SAYS  its last line
 make_fake_docker_upgrade() {
   local dest="$1"
   mkdir -p "$dest"
@@ -1069,6 +1073,12 @@ if [[ "$args" == compose*" run "*"memory-server"* ]]; then
   if [ "${FAKE_SIGNS_IN:-0}" = "1" ]; then echo '[check-env] signs in to Qdrant with QDRANT__SERVICE__API_KEY'; fi
   exit "${FAKE_ENVCHECK_RC:-0}"
 fi
+# The new qdrant's container, run once to convert the store.
+if [[ "$args" == compose*" run "*" qdrant true" ]]; then
+  echo " Container universal-memory-qdrant-converter-1  Exited"
+  echo "[qdrant-start] ${FAKE_CONVERT_SAYS:-Converted. The old store is before-1.18-X}"
+  exit "${FAKE_CONVERT_RC:-0}"
+fi
 # Pre-flight: `docker run --rm --entrypoint node <image> ...`
 if [[ "$args" == run* ]]; then
   if [ "${FAKE_PREFLIGHT_RC:-0}" != "0" ]; then
@@ -1088,8 +1098,10 @@ if [[ "$args" == *"config"* ]]; then
   echo "name: universal-memory"
   echo "services:"
   echo "  qdrant:"
-  echo "    image: qdrant/qdrant:v1.13.0"
+  echo "    image: qdrant/qdrant:v1.19.2"
   echo "    restart: unless-stopped"
+  echo "  qdrant-converter:"
+  echo "    image: qdrant/qdrant:v1.17.1"
   echo "  memory-server:"
   if [ -n "${UM_IMAGE:-}" ]; then
     echo "    image: $UM_IMAGE"
@@ -1102,6 +1114,7 @@ if [[ "$args" == *"config"* ]]; then
   exit 0
 fi
 if [[ "$args" == *" pull qdrant" ]]; then exit "${FAKE_QDRANT_PULL_RC:-0}"; fi
+if [[ "$args" == *" pull qdrant-converter" ]]; then exit "${FAKE_CONVERTER_PULL_RC:-0}"; fi
 if [[ "$args" == "image inspect qdrant/"* ]] && [ "${FAKE_QDRANT_MISSING:-0}" = "1" ]; then exit 1; fi
 if [[ "$args" == *"image inspect"* ]]; then
   # Resolving the TARGET image's ID for the post-swap identity check.
@@ -1114,6 +1127,7 @@ if [[ "$args" == *"inspect"* ]]; then
     exit 0
   fi
   if [[ "$args" == *".Config.Image"* ]]; then
+    if [[ "$args" == *" 9d2a47c0ffee" ]]; then echo "${FAKE_QDRANT_TAG:-qdrant/qdrant:v1.13.0}"; exit 0; fi
     echo "${FAKE_OLD_TAG:-ghcr.io/goldenwo/universal-memory-server:1.8.0}"
     exit 0
   fi
@@ -1139,7 +1153,7 @@ if [[ "$args" == *" port memory-server"* ]]; then
 fi
 if [[ "$args" == *"ps -q"* ]]; then
   [ "${FAKE_NO_CONTAINER:-0}" = "1" ] && exit 0
-  echo "c0ffee1234ab"
+  if [[ "$args" == *" qdrant" ]]; then echo "9d2a47c0ffee"; else echo "c0ffee1234ab"; fi
   exit 0
 fi
 if [[ "$args" == *"logs"* ]]; then
@@ -1317,7 +1331,7 @@ assert_not_contains "T21: never ran compose up -d" "$T21_LOGTXT" "up -d"
 
 # ─── T21b: a new qdrant image is fetched before the swap, not by it ──────────
 echo ""
-echo "=== T21b: --upgrade fetches a missing qdrant image before it touches the stack ==="
+echo "=== T21b: --upgrade fetches missing qdrant images before it touches the stack ==="
 T21B="$TMPROOT/t21b"
 mkdir -p "$T21B/server"
 make_fakebin "$T21B/bin" 200
@@ -1326,20 +1340,62 @@ T21B_SH=$(make_isolated_server "$T21B/server")
 T21B_EXIT=0
 T21B_OUT=$(run_upgrade "$T21B/bin" "$T21B_SH" "$T21B/docker.log" FAKE_QDRANT_MISSING=1 -- --upgrade) || T21B_EXIT=$?
 assert_exit_zero "T21b: exits 0" "$T21B_EXIT"
-T21B_PULL_LINE=$(grep -n -- " pull qdrant" "$T21B/docker.log" | head -1 | cut -d: -f1 || true)
 T21B_UP_LINE=$(grep -n -- " up -d" "$T21B/docker.log" | head -1 | cut -d: -f1 || true)
-if [ "${T21B_PULL_LINE:-999999}" -lt "${T21B_UP_LINE:-0}" ]; then
-  pass "T21b: qdrant is fetched BEFORE the swap"
+for T21B_SERVICE in qdrant qdrant-converter; do
+  T21B_PULL_LINE=$(grep -n -- " pull $T21B_SERVICE UM_IMAGE" "$T21B/docker.log" | head -1 | cut -d: -f1 || true)
+  if [ "${T21B_PULL_LINE:-999999}" -lt "${T21B_UP_LINE:-0}" ]; then
+    pass "T21b: $T21B_SERVICE is fetched BEFORE the swap"
+  else
+    fail_test "T21b: $T21B_SERVICE is fetched BEFORE the swap" "pull@${T21B_PULL_LINE:-none} up@${T21B_UP_LINE:-none}"
+  fi
+done
+for T21B_CASE in FAKE_QDRANT_PULL_RC:v1.19.2 FAKE_CONVERTER_PULL_RC:v1.17.1; do
+  rm -f "$T21B/docker.log" "$T21B/docker.log.imgcalls"
+  T21B_EXIT=0
+  T21B_OUT=$(run_upgrade "$T21B/bin" "$T21B_SH" "$T21B/docker.log" FAKE_QDRANT_MISSING=1 "${T21B_CASE%%:*}=1" -- --upgrade) || T21B_EXIT=$?
+  assert_exit_nonzero "T21b: a failed download of ${T21B_CASE#*:} exits non-zero" "$T21B_EXIT"
+  assert_contains "T21b: names ${T21B_CASE#*:} as the image it could not fetch" "$T21B_OUT" "Could not fetch qdrant/qdrant:${T21B_CASE#*:}"
+  assert_contains "T21b: says the running server was not touched (${T21B_CASE#*:})" "$T21B_OUT" "NOT touched"
+  assert_not_contains "T21b: compose up never ran (${T21B_CASE#*:})" "$(cat "$T21B/docker.log")" " up -d"
+done
+
+# ─── T21c: the memory store is converted before anything is replaced ─────────
+echo ""
+echo "=== T21c: --upgrade has the memory store converted before the swap ==="
+T21C="$TMPROOT/t21c"
+mkdir -p "$T21C/server"
+make_fakebin "$T21C/bin" 200
+make_fake_docker_upgrade "$T21C/bin"
+T21C_SH=$(make_isolated_server "$T21C/server")
+T21C_LOG="$T21C/docker.log"
+_t21c() { # [VAR=value ...] : an upgrade; sets T21C_EXIT and T21C_OUT
+  rm -f "$T21C_LOG" "$T21C_LOG.imgcalls"
+  T21C_EXIT=0
+  T21C_OUT=$(run_upgrade "$T21C/bin" "$T21C_SH" "$T21C_LOG" "$@" -- --upgrade) || T21C_EXIT=$?
+}
+_t21c_at() { grep -nE -- "$1" "$T21C_LOG" | head -1 | cut -d: -f1; }
+_t21c
+assert_exit_zero "T21c: exits 0" "$T21C_EXIT"
+assert_contains "T21c: says that it converted, and where the old store is" "$T21C_OUT" "The old store is before-1.18-X"
+T21C_ORDER="$(_t21c_at ' stop qdrant ') $(_t21c_at ' run --rm -T qdrant true ') $(_t21c_at ' up -d')"
+if [[ "$T21C_ORDER" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] && [ "$T21C_ORDER" = "$(tr ' ' '\n' <<<"$T21C_ORDER" | sort -n | paste -sd' ')" ]; then
+  pass "T21c: stops the old qdrant, converts, then swaps"
 else
-  fail_test "T21b: qdrant is fetched BEFORE the swap" "pull@${T21B_PULL_LINE:-none} up@${T21B_UP_LINE:-none}"
+  fail_test "T21c: stops the old qdrant, converts, then swaps" "stop/convert/up at: $T21C_ORDER"
 fi
-rm -f "$T21B/docker.log" "$T21B/docker.log.imgcalls"
-T21B_EXIT=0
-T21B_OUT=$(run_upgrade "$T21B/bin" "$T21B_SH" "$T21B/docker.log" FAKE_QDRANT_MISSING=1 FAKE_QDRANT_PULL_RC=1 -- --upgrade) || T21B_EXIT=$?
-assert_exit_nonzero "T21b: a failed qdrant download exits non-zero" "$T21B_EXIT"
-assert_contains "T21b: names the image it could not fetch" "$T21B_OUT" "Could not fetch qdrant/qdrant:"
-assert_contains "T21b: says the running server was not touched" "$T21B_OUT" "NOT touched"
-assert_not_contains "T21b: compose up never ran" "$(cat "$T21B/docker.log")" " up -d"
+_t21c FAKE_QDRANT_TAG=qdrant/qdrant:v1.19.2
+assert_exit_zero "T21c: same qdrant: exits 0" "$T21C_EXIT"
+assert_not_contains "T21c: same qdrant: it is not stopped for this" "$(cat "$T21C_LOG")" " stop qdrant"
+_t21c FAKE_CONVERT_RC=1 FAKE_CONVERT_SAYS="The conversion failed; the lines above say why. The memory store was not changed."
+assert_exit_nonzero "T21c: a failed conversion exits non-zero" "$T21C_EXIT"
+assert_contains "T21c: a failed conversion starts the old qdrant again" "$(cat "$T21C_LOG")" "ARGS=start 9d2a47c0ffee"
+assert_not_contains "T21c: a failed conversion swaps nothing" "$(cat "$T21C_LOG")" " up -d"
+assert_contains "T21c: a failed conversion says so" "$T21C_OUT" "NOTHING WAS SWAPPED"
+# Not known whether the store is still the old one: an old qdrant could write over it.
+_t21c FAKE_CONVERT_RC=1 FAKE_CONVERT_SAYS="Converted. The old store is before-1.18-X"
+assert_exit_nonzero "T21c: any other failure exits non-zero" "$T21C_EXIT"
+assert_not_contains "T21c: any other failure does not start the old qdrant" "$(cat "$T21C_LOG")" "ARGS=start"
+assert_contains "T21c: any other failure says that qdrant is stopped" "$T21C_OUT" "its Qdrant is stopped"
 
 # ─── T22: unhealthy after swap ⇒ auto-rollback to the ORIGINAL image ─────────
 echo ""

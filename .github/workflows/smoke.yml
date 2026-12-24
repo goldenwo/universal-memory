@@ -124,6 +124,13 @@ jobs:
         working-directory: server
         run: node --test test/*.test.mjs test/lint/*.test.mjs test/provider/*.test.mjs test/red-controls/*.test.mjs ../cli/test/*.test.mjs
 
+      # Real containers: a memory store from Qdrant 1.13.0, opened through docker-compose.yml.
+      - name: Upgrade of an old memory store
+        working-directory: server
+        run: node --test test/qdrant-upgrade.integration.test.mjs
+        env:
+          UM_QDRANT_UPGRADE_INTEGRATION: '1'
+
   smoke:
     name: build + smoke
     needs: guard

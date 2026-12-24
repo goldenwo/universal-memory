@@ -1,27 +1,37 @@
 name: universal-memory
 
 services:
-  qdrant:
-    # Do NOT move this to 1.18 or later as a plain version change. Installs made
-    # before 1.17.1 hold their data in RocksDB, and 1.18 dropped RocksDB: opened
-    # directly by 1.18.3, 1.19.2, 1.20.4 or 1.21.0, a 1.13 store of 5942 entries
-    # came up with 40, status green, no error (measured 2026-12-22). 1.17 is the
-    # last version that converts that data, on its first start. Going past it
-    # needs a step that first runs 1.17 on the old store, and that step can never
-    # be dropped, because people skip releases.
-    #
-    # The step is worth building. 1.17.1 can crash-loop after a power cut during a
-    # write (qdrant issue 9857, fixed in 1.19.2) and accepts ".." as a collection
-    # name (fixed in 1.19.1).
-    #
-    # Qdrant's advice is to go through every minor version. This skips 1.14 to
-    # 1.16: stores written by 1.11.3 and 1.13.0 read back the same on 1.17.1.
-    #
-    # Not below 1.17.1 either: CVE-2026-25628 (a request can write files, fixed
-    # in 1.16.0) and the snapshot path fix in 1.17.1. 1.13.0 started on converted
-    # data shows an empty store and writes new entries over the old ones.
-    # Pinned by test/compose-contract.test.mjs; nightly.yml runs the same version.
+  # Qdrant 1.17 for stores that 1.17 or older wrote. It never runs as a server: it
+  # copies its program and libraries into a volume and exits. Before the qdrant
+  # service below starts, bin/qdrant-start.sh converts an old store with them.
+  #
+  # Never drop this and never raise its version: 1.17 is the last one that reads the
+  # old format, and people skip releases. Docker fetches the image on every install,
+  # also where there is nothing old; compose has no way to ask first.
+  qdrant-converter:
     image: qdrant/qdrant:v1.17.1
+    restart: "no"
+    network_mode: none
+    entrypoint: ["sh", "-c", 'cp -L --remove-destination qdrant $$(ldd qdrant | grep -o "/[^ ]*") /qdrant-converter/']
+    volumes:
+      - qdrant-converter:/qdrant-converter
+
+  qdrant:
+    # Not below 1.19.2. 1.17.1 can stop starting after a power cut during a write
+    # (qdrant issue 9857, fixed in 1.19.2), accepts ".." as a collection name (fixed
+    # in 1.19.1) and lets crafted paths past its password check (fixed in 1.18.2).
+    #
+    # Before raising it:
+    #   - The js client is 1.18.0; Qdrant supports one minor version of difference.
+    #   - From 1.22 the image has no shell, and bin/qdrant-start.sh needs one.
+    #   - Qdrant's advice is to go through every minor version. This skips some:
+    #     test/qdrant-upgrade.integration.test.mjs must read every old entry the same.
+    # Pinned by test/compose-contract.test.mjs; nightly.yml runs the same version.
+    image: qdrant/qdrant:v1.19.2
+    entrypoint: ["bash", "/qdrant-start.sh", "/qdrant-converter"]
+    depends_on:
+      qdrant-converter:
+        condition: service_completed_successfully
     restart: unless-stopped
     environment:
       # Qdrant reports usage statistics to its makers by default; the README
@@ -40,6 +50,8 @@ services:
       QDRANT__SERVICE__API_KEY:
     volumes:
       - ./data/qdrant:/qdrant/storage
+      - ./bin/qdrant-start.sh:/qdrant-start.sh:ro
+      - qdrant-converter:/qdrant-converter:ro
     # Loopback-only host port so:
     #   (a) local devs can introspect their qdrant via curl/mcp without
     #       docker exec gymnastics
@@ -176,3 +188,6 @@ services:
     volumes:
       - ./bin/ollama-relay.mjs:/ollama-relay.mjs:ro
       - ./data/ollama-relay:/run/ollama-relay
+
+volumes:
+  qdrant-converter:

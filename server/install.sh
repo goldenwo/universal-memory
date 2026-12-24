@@ -372,6 +372,28 @@ _um_service_image() {
 	' || true
 }
 
+# A memory store that Qdrant 1.17 or older wrote is converted when the new qdrant container
+# starts (bin/qdrant-start.sh). This has it done before any container is replaced: the health
+# polls allow 3 minutes and a slow disk can need more, and if it fails, the old Qdrant is still
+# there. `true` is what that container runs after the conversion, in place of Qdrant.
+# Returns 1 if it failed and the old Qdrant runs again, 2 if it failed and Qdrant is stopped.
+_um_convert_store() {
+	local cid out rc=0
+	cid=$(_compose ps -q qdrant 2>/dev/null | head -1 || true)
+	if [ -n "$cid" ] && [ "$(docker inspect -f '{{.Config.Image}}' "$cid" 2>/dev/null || true)" = "$(_um_service_image qdrant)" ]; then return 0; fi
+	# The store must not change while it is copied.
+	out=$(_compose stop qdrant 2>&1 && _compose run --rm -T qdrant true 2>&1) || rc=$?
+	if [ "$rc" -eq 0 ]; then
+		printf '%s\n' "$out" | sed -n 's/^\[qdrant-start\]/[qdrant]/p'
+		return 0
+	fi
+	printf '%s\n' "$out" | tail -n 50 | sed 's/^/[qdrant] /' >&2
+	# An older Qdrant shows a converted store as empty and writes over it. So it only comes
+	# back when the store is certainly still the old one.
+	if [ -n "$cid" ] && [[ "$out" == *"The memory store was not changed"* ]] && docker start "$cid" >/dev/null 2>&1; then return 1; fi
+	return 2
+}
+
 # Will the next start run the image this run starts? Not when the version came with
 # this command (--upgrade <version>, UM_VERSION=x install.sh): a plain
 # `docker compose up -d` goes back to what .env says. A local build counts as yes:
@@ -995,14 +1017,16 @@ if [ "${1:-}" = "--upgrade" ]; then
 			|| _ufail "Pull failed. The running server was NOT touched and is still serving.
   Confirm the tag exists: $_UPG_IMAGE"
 	fi
-	# A new checkout can bring a new Qdrant image. Left to `up -d`, a failed
-	# download would come after the swap began, and the rollback needs it too.
+	# A new checkout can bring new Qdrant images. Left to `up -d`, a failed
+	# download would come after the swap began, and the rollback needs them too.
 	# Only when missing: an override may name an image that was built here.
-	_UPG_QDRANT_IMAGE=$(_um_service_image qdrant)
-	if [ -n "$_UPG_QDRANT_IMAGE" ] && ! docker image inspect "$_UPG_QDRANT_IMAGE" >/dev/null 2>&1; then
-		_compose pull qdrant 2>&1 | sed 's/^/[compose] /' \
-			|| _ufail "Could not fetch $_UPG_QDRANT_IMAGE. The running server was NOT touched and is still serving."
-	fi
+	for _UPG_QDRANT in qdrant qdrant-converter; do
+		_UPG_QDRANT_IMAGE=$(_um_service_image "$_UPG_QDRANT")
+		if [ -n "$_UPG_QDRANT_IMAGE" ] && ! docker image inspect "$_UPG_QDRANT_IMAGE" >/dev/null 2>&1; then
+			_compose pull "$_UPG_QDRANT" 2>&1 | sed 's/^/[compose] /' \
+				|| _ufail "Could not fetch $_UPG_QDRANT_IMAGE. The running server was NOT touched and is still serving."
+		fi
+	done
 
 	# ── Step 3/5: PRE-FLIGHT (the load-bearing step) ─────────────────────────
 	echo ""
@@ -1075,6 +1099,17 @@ if [ "${1:-}" = "--upgrade" ]; then
 	_UPG_SWAPPED=1
 	_UPG_SWAP_RC=0
 	_um_ensure_history_dir
+	_uinfo "Checking the memory store. If the new Qdrant needs it converted, that takes seconds, on a slow disk minutes."
+	_UPG_CONVERT_RC=0
+	_um_convert_store || _UPG_CONVERT_RC=$?
+	case "$_UPG_CONVERT_RC" in
+		0) ;;
+		1) _ufail "The memory store could not be converted for the new Qdrant; the lines above say why.
+  NOTHING WAS SWAPPED. The store was not changed, and your running server and its Qdrant are serving again." ;;
+		*) _ufail "The new Qdrant could not be prepared; the lines above say why.
+  The server was not swapped, but its Qdrant is stopped, so it cannot reach the memories. None are lost.
+  Fix the cause and re-run: bash server/install.sh --upgrade${_UPG_VERSION:+ $_UPG_VERSION}" ;;
+	esac
 	_compose up -d 2>&1 | sed 's/^/[compose] /' || _UPG_SWAP_RC=$?
 
 	# ── Step 5/5: health-verify, else auto-rollback ──────────────────────────
@@ -1120,7 +1155,7 @@ if [ "${1:-}" = "--upgrade" ]; then
 		echo "[upgrade] AUTO-ROLLBACK — restoring the image that was running..."
 		_uwarn "Restoring ${_UPG_ROLLBACK_TAG:-previous image} as $_UPG_ROLLBACK_REF"
 		_uwarn "Only the server goes back. Qdrant keeps the version of this checkout, so do not start an older"
-		_uwarn "checkout before reading 'Crossing v1.32.2' in README.md: it can overwrite memories."
+		_uwarn "checkout before reading 'Crossing v1.33.0' in README.md: it can overwrite memories."
 		# Shell env beats .env for compose interpolation, so exporting UM_IMAGE
 		# overrides the `image:` line for this recreate. Exported (not an
 		# inline VAR=x prefix) because assignment-prefixes on shell FUNCTIONS
@@ -2249,6 +2284,16 @@ else
 			unset QDRANT__SERVICE__API_KEY
 		fi
 	fi
+
+	info "Checking the memory store. If the new Qdrant needs it converted, that takes seconds, on a slow disk minutes."
+	_UM_CONVERT_RC=0
+	_um_convert_store || _UM_CONVERT_RC=$?
+	case "$_UM_CONVERT_RC" in
+		0) ;;
+		1) fail "The memory store could not be converted for the new Qdrant; the lines above say why.
+  The store was not changed, and the server and Qdrant you had are serving again." ;;
+		*) fail "Qdrant could not be prepared; the lines above say why. It is stopped now. Fix the cause and re-run." ;;
+	esac
 
 	# `up` brings the relay back where its profile is on. On its own it would leave
 	# an old one running when the profile was turned off, or when only
