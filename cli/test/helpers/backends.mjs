@@ -4,8 +4,9 @@
 // Qdrant: an in-memory stand-in by default. With UM_QDRANT_INTEGRATION=1 (CI's build + smoke
 // job) the same tests go to the real one at QDRANT_HOST:QDRANT_PORT instead, which is what keeps
 // the stand-in honest. Its name rules (409 for a taken name, 400 for a name held by an alias,
-// an alias dying with its collection) were measured on 1.13.0 and 1.19.0; that new vectors for a
-// list with an unknown id are a 404 and still reach the others, on 1.19.2.
+// an alias dying with its collection) were measured on 1.13.0 and 1.19.0. New vectors for a list
+// with an unknown id: a 404, and only a part of the others gets theirs, some multiple of 32 less
+// what is unknown among them (measured on 1.17.1 and 1.19.2).
 // Ollama and OpenAI: always a stand-in. Texts that share words get similar vectors, so search works.
 
 import http from 'node:http';
@@ -43,19 +44,24 @@ async function listen(handle) {
   };
 }
 
-/** @param {Record<string, number>} models  model name → vector size */
+/**
+ * @param {Record<string, number>} models  model name → vector size
+ * @returns {Promise<object>} `url`, and `answer`: set it to `(text) => reply | undefined` to
+ *   answer a request for the vector of that text differently
+ */
 export async function startOllama(models) {
+  const ollama = { answer: null };
   const server = await listen(async (method, url, text) => {
     const body = text ? JSON.parse(text) : {};
     if (url === '/api/tags') return { status: 200, body: { models: Object.keys(models).map((m) => ({ name: `${m}:latest` })) } };
     if (url === '/api/pull') return { status: 200, body: { status: 'success' } };
     const size = models[body.model];
     if (!size) return { status: 404, body: { error: `model "${body.model}" not found` } };
-    if (url === '/api/embeddings') return { status: 200, body: { embedding: vectorFor(body.prompt, size) } };
+    if (url === '/api/embeddings') return ollama.answer?.(body.prompt) ?? { status: 200, body: { embedding: vectorFor(body.prompt, size) } };
     if (url === '/api/embed') return { status: 200, body: { embeddings: [].concat(body.input).map((t) => vectorFor(t, size)) } };
     return { status: 500, body: { error: `unexpected ${method} ${url}` } };
   });
-  return { ...server, url: `http://${server.host}:${server.port}` };
+  return Object.assign(ollama, server, { url: `http://${server.host}:${server.port}` });
 }
 
 /**
@@ -167,9 +173,13 @@ function createFakeQdrant() {
     }
     if (op === 'points' && method === 'POST') return ok(body.ids.map((id) => held.points.get(id)).filter(Boolean).map((p) => view(p, body)));
     if (op === 'points/vectors' && method === 'PUT') {
-      for (const p of body.points) if (held.points.has(p.id)) held.points.get(p.id).vector = p.vector;
-      const gone = body.points.find((p) => !held.points.has(p.id));
-      return gone ? { status: 404, body: { status: { error: `Not found: No point with id ${gone.id} found` }, time: 0 } } : ok({ operation_id: 0, status: 'completed' });
+      for (let i = 0; i < body.points.length; i += 32) {
+        const some = body.points.slice(i, i + 32);
+        for (const p of some) if (held.points.has(p.id)) held.points.get(p.id).vector = p.vector;
+        const gone = some.find((p) => !held.points.has(p.id));
+        if (gone) return { status: 404, body: { status: { error: `Not found: No point with id ${gone.id} found` }, time: 0 } };
+      }
+      return ok({ operation_id: 0, status: 'completed' });
     }
     if (op === 'points/scroll') {
       const limit = body.limit ?? 10;

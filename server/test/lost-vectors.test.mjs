@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { startOpenAI, startQdrant, vectorFor } from '../../cli/test/helpers/backends.mjs';
+import { startOllama, startOpenAI, startQdrant, vectorFor } from '../../cli/test/helpers/backends.mjs';
 import { embedBatchOf } from '../lib/embed.mjs';
 import { restoreLostVectors } from '../lib/lost-vectors.mjs';
 import { tempDir } from './helpers/tmpdir.mjs';
@@ -68,6 +68,16 @@ async function store(points) {
   };
 }
 
+/** Until the test ends, the provider is `ollama`, which gets one text at a time. */
+function useOllama(t, ollama) {
+  Object.assign(process.env, { UM_EMBEDDING_PROVIDER: 'ollama', UM_EMBEDDING_MODEL: 'local', OLLAMA_HOST: ollama.url });
+  t.after(async () => {
+    Object.assign(process.env, { UM_EMBEDDING_PROVIDER: 'openai', UM_EMBEDDING_MODEL: MODEL });
+    delete process.env.OLLAMA_HOST;
+    await ollama.close();
+  });
+}
+
 /** Qdrant scales vectors to length 1, so only the direction is compared. */
 function assertVectorOf(entry, text) {
   const wanted = vectorFor(text, DIM);
@@ -81,6 +91,8 @@ test('entries with a zero vector get the vector of their text, and the others ar
   // Not the vector of its text, so that writing it again would show.
   const good = { ...lostEntry('a good fact'), vector: vectorFor('something else', DIM) };
   const s = await store([...lost, good]);
+  const scans = [];
+  qdrant.intercept = (method, route, body) => { if (route.endsWith('/points/search')) scans.push(JSON.parse(body)); };
   const { said, embedded, requests } = await s.run();
 
   const now = await s.entries();
@@ -92,6 +104,8 @@ test('entries with a zero vector get the vector of their text, and the others ar
   assertVectorOf(now[good.id], 'something else');
   assert.deepEqual(embedded, lost.map((p) => p.payload.data).sort(), 'only what was lost is sent to the provider, once');
   assert.ok(requests <= 4, `${requests} requests for 130 texts`);
+  // In a store too small for a search index, as here, every search is exact, and it would not show.
+  assert.deepEqual(scans.map((scan) => scan.params), [{ exact: true }, { exact: true }]);
 
   assert.deepEqual(said.map(({ level, code, count }) => [level, code, count]), [['warn', 'VECTORS_LOST', 130], ['info', 'VECTORS_RESTORED', 130]]);
   assert.deepEqual((await s.run()).said, [], 'the next start has nothing to say');
@@ -131,13 +145,33 @@ test('one text that the provider refuses, or no text at all, does not keep the o
   assert.deepEqual(said[1].ids.sort(), [lost[2].id, empty.id, bare.id, number.id].sort());
 });
 
+test('a text on which the model fails at every start does not keep those behind it out of search', async (t) => {
+  const ollama = await startOllama({ local: DIM });
+  useOllama(t, ollama);
+  const lost = ['one', 'crashes', 'crashes too', 'gives nothing', 'five', 'six'].map(lostEntry);
+  ollama.answer = (text) => {
+    if (text.startsWith('crashes')) return { status: 500, body: { error: 'the model runner has stopped' } };
+    if (text === 'gives nothing') return { status: 200, body: { embedding: [] } };
+  };
+  const s = await store(lost);
+  const { said } = await s.run();
+  const now = await s.entries();
+  for (const { id, payload } of lost) {
+    if (/crashes|nothing/.test(payload.data)) assert.deepEqual(now[id].vector, ZERO);
+    else assertVectorOf(now[id], payload.data);
+  }
+  assert.deepEqual(said.map(({ code, count }) => [code, count]), [['VECTORS_LOST', 6], ['VECTORS_STILL_LOST', 3]]);
+});
+
 test('a provider that does not answer: one line says what to run, and the next start goes on', async () => {
-  const lost = Array.from({ length: 150 }, (_, i) => lostEntry(`fact number${i}`));
+  const lost = Array.from({ length: embedBatchOf().texts + 50 }, (_, i) => lostEntry(`fact number${i}`));
   const s = await store(lost);
   openai.before = () => { if (openai.requests.length > 0) throw new Error('down'); };
   const { said } = await s.run();
   assert.deepEqual(said.map((l) => l.code), ['VECTORS_LOST', 'VECTORS_NOT_RESTORED']);
   assert.match(said[1].text, /docker compose restart memory-server/);
+  assert.match(said[1].errorMessage, /down/);
+  assert.doesNotMatch(said[1].text, /down/, 'the logger removes keys from the fields, not from the text');
 
   openai.before = null;
   const again = await s.run();
@@ -145,6 +179,31 @@ test('a provider that does not answer: one line says what to run, and the next s
   assert.equal(again.said.at(-1).code, 'VECTORS_RESTORED');
   const now = await s.entries();
   for (const { id, payload } of lost) assertVectorOf(now[id], payload.data);
+});
+
+test('a provider that goes down while a batch is taken apart: what was made until then is kept', async () => {
+  const { texts: size } = embedBatchOf();
+  const lost = Array.from({ length: size }, (_, i) => lostEntry(`fact number${i}`));
+  const s = await store(lost);
+  const good = []; // the sizes of the first three parts that go through
+  for (let left = size; good.length < 3; left -= good.at(-1)) good.push(Math.ceil(left / 2));
+  let refused;
+  openai.refuse = (texts) => texts.includes(refused ??= texts.at(-1)); // the last one: all parts before it are good
+  openai.before = () => { if (openai.requests.some((texts) => texts.length === good[2])) throw new Error('down'); };
+  const { said } = await s.run();
+  assert.equal(said.at(-1).code, 'VECTORS_NOT_RESTORED');
+  const now = await s.entries();
+  assert.equal(lost.filter(({ id }) => now[id].vector.some((x) => x !== 0)).length, good[0] + good[1] + good[2]);
+});
+
+test('a provider that is back just after a text failed is not taken for one that works on all but that text', async (t) => {
+  const ollama = await startOllama({ local: DIM });
+  useOllama(t, ollama);
+  const s = await store(['one', 'two', 'three'].map(lostEntry));
+  let down = 3; // both tries of the first text, and one more
+  ollama.answer = () => (down-- > 0 ? { status: 503, body: { error: 'starting' } } : undefined);
+  const { said } = await s.run();
+  assert.equal(said.at(-1).code, 'VECTORS_NOT_RESTORED');
 });
 
 test('a memory that is changed or deleted while the vectors are made keeps what it got', async () => {
@@ -164,17 +223,37 @@ test('a memory that is changed or deleted while the vectors are made keeps what 
   assert.equal(said.at(-1).code, 'VECTORS_RESTORED');
 });
 
-test('a memory deleted at the very moment of the write does not stop the repair', async () => {
+test('memories deleted at the very moment of the write do not keep the others from their vector', async () => {
+  const lost = Array.from({ length: embedBatchOf().texts }, (_, i) => lostEntry(`fact number${i}`)); // one write
+  const s = await store(lost);
+  const gone = [lost[3].id, lost.at(-1).id];
+  qdrant.intercept = async (method, route) => {
+    if (method === 'PUT' && route.endsWith('/points/vectors') && gone.length) await s.remove(gone.pop());
+  };
+  const { said, embedded } = await s.run();
+  const now = await s.entries();
+  assert.equal(Object.keys(now).length, lost.length - 2);
+  for (const { id, payload } of lost) if (now[id]) assertVectorOf(now[id], payload.data);
+  assert.equal(said.at(-1).code, 'VECTORS_RESTORED');
+  assert.equal(embedded.length, lost.length, 'no text is paid for twice');
+});
+
+test('a Qdrant that fails once at the scan, at a read and at a write does not end the repair, and no text is paid for twice', async () => {
   const lost = ['one', 'two', 'three'].map(lostEntry);
   const s = await store(lost);
-  qdrant.intercept = async (method, route) => {
-    if (method === 'PUT' && route.endsWith('/points/vectors')) { qdrant.intercept = null; await s.remove(lost[1].id); }
+  const failing = ['search', 'points', 'vectors'];
+  qdrant.intercept = (method, route) => {
+    const at = failing.indexOf(route.split('/').at(-1));
+    if (at < 0) return undefined;
+    failing.splice(at, 1);
+    return { status: 503, body: { status: { error: 'busy' } } };
   };
-  const { said } = await s.run();
-  const now = await s.entries();
-  assertVectorOf(now[lost[0].id], 'one');
-  assertVectorOf(now[lost[2].id], 'three');
+  const { said, embedded } = await s.run();
   assert.equal(said.at(-1).code, 'VECTORS_RESTORED');
+  assert.deepEqual(failing, []);
+  assert.deepEqual(embedded, ['one', 'three', 'two']);
+  const now = await s.entries();
+  for (const { id, payload } of lost) assertVectorOf(now[id], payload.data);
 });
 
 test('a Qdrant that fails never rejects: the server runs on', async () => {
@@ -183,6 +262,21 @@ test('a Qdrant that fails never rejects: the server runs on', async () => {
   const { said } = await s.run();
   qdrant.intercept = null;
   assert.deepEqual(said.map((l) => [l.level, l.code]), [['warn', 'VECTORS_NOT_RESTORED']]);
+});
+
+test('a Qdrant that never takes the new vectors, whatever it answers, ends the repair', { timeout: 20_000 }, async () => {
+  for (const status of [500, 404]) {
+    const s = await store(['one', 'two'].map(lostEntry));
+    let writes = 0;
+    qdrant.intercept = (method, route) => {
+      if (!route.endsWith('/points/vectors')) return undefined;
+      // The 200 is for a repair that does not give up by itself: it would keep this process busy for good.
+      return ++writes > 20 ? { status: 200, body: { result: {} } } : { status, body: { status: { error: 'No space left on device' } } };
+    };
+    const { said } = await s.run();
+    assert.deepEqual(said.map((l) => l.code), ['VECTORS_LOST', 'VECTORS_NOT_RESTORED'], `status ${status}, ${writes} writes`);
+    assert.equal(said[1].errorMessage, 'No space left on device', 'what Qdrant says, not "Internal Server Error"');
+  }
 });
 
 test('the server repairs its own store after a start, and search finds the memory', { timeout: 60_000 }, async (t) => {
@@ -211,5 +305,6 @@ test('the server repairs its own store after a start, and search finds the memor
   assertVectorOf((await s.entries())[lost.id], lost.payload.data);
   const reply = await fetch(`http://127.0.0.1:${port}/api/search?q=${encodeURIComponent('hall cupboard')}`, { headers: { authorization: 'Bearer test-token' } });
   const body = await reply.text();
-  assert.ok(body.includes(lost.id), `${reply.status} ${body}`);
+  // It is the only entry, so it is in the reply with a zero vector too, but with the score 0.
+  assert.ok(JSON.parse(body).results?.find((r) => r.id === lost.id)?.score > 0, `${reply.status} ${body}`);
 });
