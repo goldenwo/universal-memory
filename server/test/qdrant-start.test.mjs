@@ -85,7 +85,7 @@ if ('${does}' !== 'skips' && !process.env.QDRANT__STORAGE__RECOVERY_MODE) {
 }
 if ('${does}' === 'hangs') setTimeout(() => process.exit(1), 3_000);
 else require('node:net').createServer((s) => s.destroy()).listen(Number(process.env.QDRANT__SERVICE__HTTP_PORT), process.env.QDRANT__SERVICE__HOST);
-if ('${does}' !== 'dies at once') process.on('SIGTERM', () => process.exit('${does}' === 'crashes at the end' ? 101 : 0));
+if ('${does}' !== 'dies at once') process.on('SIGTERM', () => ('${does}' === 'aborts at the end' ? process.abort() : process.exit('${does}' === 'crashes at the end' ? 101 : 0)));
 `;
 
 async function freePort() {
@@ -231,10 +231,13 @@ test('settings that make Qdrant start without its store do not reach 1.17', opti
   assertConverted(c);
 });
 
-test('1.17 ending at once on the signal to stop is no failure', options, async () => {
-  const c = container(OLD_STORE, { does: 'dies at once' });
-  assert.deepEqual((await c.start()).did, [...RUNS, ...STARTS]);
-  assertConverted(c);
+test('1.17 ending at once on the signal to stop, or aborting while it stops, is no failure', options, async () => {
+  for (const does of ['dies at once', 'aborts at the end']) {
+    const c = container(OLD_STORE, { does });
+    const run = await c.start();
+    assert.deepEqual(run.did, [...RUNS, ...STARTS], `${does}: ${run.said}`);
+    assertConverted(c, does);
+  }
 });
 
 test('a conversion that fails leaves the store as it was and starts nothing', options, async () => {
