@@ -4,7 +4,8 @@
 // Qdrant: an in-memory stand-in by default. With UM_QDRANT_INTEGRATION=1 (CI's build + smoke
 // job) the same tests go to the real one at QDRANT_HOST:QDRANT_PORT instead, which is what keeps
 // the stand-in honest. Its name rules (409 for a taken name, 400 for a name held by an alias,
-// an alias dying with its collection) were measured on 1.13.0 and 1.19.0.
+// an alias dying with its collection) were measured on 1.13.0 and 1.19.0; that new vectors for a
+// list with an unknown id are a 404 and still reach the others, on 1.19.2.
 // Ollama and OpenAI: always a stand-in. Texts that share words get similar vectors, so search works.
 
 import http from 'node:http';
@@ -165,6 +166,11 @@ function createFakeQdrant() {
       return ok({ operation_id: 0, status: 'completed' });
     }
     if (op === 'points' && method === 'POST') return ok(body.ids.map((id) => held.points.get(id)).filter(Boolean).map((p) => view(p, body)));
+    if (op === 'points/vectors' && method === 'PUT') {
+      for (const p of body.points) if (held.points.has(p.id)) held.points.get(p.id).vector = p.vector;
+      const gone = body.points.find((p) => !held.points.has(p.id));
+      return gone ? { status: 404, body: { status: { error: `Not found: No point with id ${gone.id} found` }, time: 0 } } : ok({ operation_id: 0, status: 'completed' });
+    }
     if (op === 'points/scroll') {
       const limit = body.limit ?? 10;
       const found = matching().sort((a, b) => (String(a.id) < String(b.id) ? -1 : 1)).filter((p) => body.offset == null || String(p.id) >= String(body.offset));
