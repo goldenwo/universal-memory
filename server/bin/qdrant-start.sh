@@ -91,10 +91,12 @@ run_converter() {
 		sleep 0.2
 	done
 	# Everything is loaded now. A signal that comes just before Qdrant listens for signals is
-	# lost, hence the repeating, or ends it at once (143). That is fine too: like after a
-	# crash, the next start replays what was not saved yet from the write log.
+	# lost, hence the repeating, or ends it at once (143). And 1.17 sometimes aborts while it
+	# stops (134, "pthread lock: Invalid argument"): one thread still closes RocksDB when the
+	# program has already ended. Both are fine: like after a crash, the next start replays what
+	# was not saved yet from the write log.
 	while kill -TERM "$pid" 2>/dev/null; do sleep 0.5; done
-	wait "$pid" || [ $? -eq 143 ]
+	wait "$pid" || [[ $? =~ ^(134|143)$ ]]
 }
 
 convert() {
