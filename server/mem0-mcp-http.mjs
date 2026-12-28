@@ -67,6 +67,7 @@ import { CHECKPOINT_FAILURE_ALERTING, CHECKPOINT_FAILURE_EVENT, classifyCheckpoi
 import { unsupersedePoint, isAutoSupersedeEnabled } from './lib/supersede.mjs';
 import { applyDefaultProject, PROJECT_SLUG_RE, TOOL_IDS, validateLanePersonaSlug } from './lib/default-project.mjs';
 import { ensurePayloadIndexes } from './lib/collection-init.mjs';
+import { restoreLostVectors } from './lib/lost-vectors.mjs';
 import { withRetry } from './lib/retry.mjs';
 import { SERVER_VERSION } from './lib/version.mjs';
 import { listEnvelope } from './lib/envelope.mjs';
@@ -3987,6 +3988,9 @@ if (IS_MAIN) {
 		// scan thunk. Gated on the flag — with decay off nothing runs and no log line appears
 		// (the CI smoke gate greps for exactly that, spec §6.6). Fire-and-forget; never rejects.
 		if (isDecayEnabled()) undatedImputation.refreshIfDue()?.catch?.(() => {});
+		// Not with the mock SDK, whose vectors are all zeros. In the background: search works meanwhile
+		// for all that is not lost.
+		if (process.env.UM_TEST_MOCK_SDK !== '1') restoreLostVectors({ memory }).catch(() => {});
 		// #314 (spec §4.2.3): the idle sweep digests the layers no session end reaches — hourly,
 		// first run 10.5 min after listen, writes-guarded per run, under its own surface 'sweep'.
 		// Default on; UM_SWEEP_ENABLED=false starts nothing. Never rejects (lib/idle-sweep.mjs).
