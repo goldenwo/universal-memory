@@ -48,12 +48,14 @@
  * the payload of a vault doc without the write: it stops unless a
  * `_systemMigration` call writes exactly one point.
  *
- * Errors propagate raw to the caller (no internal withRetry wrap). Production
- * callers (server/mem0-mcp-http.mjs) wrap umAdd() in withRetry({op:'add'})
- * which surfaces UPSTREAM_FAILURE on exhaustion (§5.2 prefix-class). cli/reindex.mjs
- * Phase 3 has its own retry+checkpoint mechanics. Wrapping qdrant calls inside
- * umAdd as well would multiply attempts (4 outer × 4 inner = 16) and
- * double-emit um_mem0_ops_total{op:'add', status:'fail'} per persistent failure.
+ * Errors propagate raw to the caller. Production callers (server/mem0-mcp-http.mjs)
+ * wrap umAdd() in withRetry({op:'add'}) which surfaces UPSTREAM_FAILURE on
+ * exhaustion (§5.2 prefix-class). cli/reindex.mjs Phase 3 has its own
+ * retry+checkpoint mechanics. So a qdrant call whose error gets out must not be
+ * retried in here as well: that multiplies attempts (4 outer × 4 inner = 16).
+ * The two writes whose error stays in here, mergeSurface and supersedePoint, no
+ * caller can try again, so they retry themselves. They reach 16 only while qdrant
+ * answers reads and refuses every write.
  */
 
 import { randomUUID, createHash } from 'node:crypto';

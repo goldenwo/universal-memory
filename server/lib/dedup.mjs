@@ -13,7 +13,7 @@
  *
  * Failure mode: every qdrant call is wrapped per-call (per spec §4.6 fail-soft).
  * On error: emit um_dedup_total{kind, result:'error', stage} + log warn,
- * then RETHROW so umAdd's caller-wrapping (existing withRetry) sees the error.
+ * then RETHROW so umAdd can catch it and save the fact as a new one.
  * The fall-through-to-upsert decision lives in add.mjs (caller), not here —
  * this module's contract is "either succeed and return result OR throw".
  *
