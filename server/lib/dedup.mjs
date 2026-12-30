@@ -13,7 +13,7 @@
  *
  * Failure mode: every qdrant call is wrapped per-call (per spec §4.6 fail-soft).
  * On error: emit um_dedup_total{kind, result:'error', stage} + log warn,
- * then RETHROW so umAdd's caller-wrapping (existing withRetry) sees the error.
+ * then RETHROW so umAdd can catch it and save the fact as a new one.
  * The fall-through-to-upsert decision lives in add.mjs (caller), not here —
  * this module's contract is "either succeed and return result OR throw".
  *
@@ -25,6 +25,7 @@
 import { umDedupTotal, umDedupCheckDurationSeconds } from './metrics.mjs';
 import { getLogger, getRequestLogger } from './logger.mjs';
 import { currentRequestId } from './request-context.mjs';
+import { withRetry } from './retry.mjs';
 
 function loggerForRequest() {
   const reqId = currentRequestId();
@@ -273,6 +274,10 @@ export function mergeSet(existing, addition) {
  *
  * NB: setPayload is ADDITIVE on qdrant-side (fields not in payload arg are
  * left unchanged). Do NOT pass empty values intending to clear.
+ *
+ * Retried here, not by the caller: umAdd saves the incoming fact when this fails, so one
+ * dropped connection would leave a near-duplicate as a second current fact. Every attempt
+ * writes the same, so a try that did arrive is not counted twice.
  */
 export async function mergeSurface({ client, collection, existingPoint, newSurface, newProject }) {
   if (!client?.setPayload) throw new Error('mergeSurface: client.setPayload required');
@@ -291,12 +296,10 @@ export async function mergeSurface({ client, collection, existingPoint, newSurfa
     dedupLastSeenAt,
   };
 
-  await instrumented('hash', 'setPayload', async () => {
-    await client.setPayload(collection, {
-      points: [existingPoint.id],
-      payload: payloadPatch,
-    });
-  });
+  await instrumented('hash', 'setPayload', () => withRetry(() => client.setPayload(collection, {
+    points: [existingPoint.id],
+    payload: payloadPatch,
+  })));
 
   // Keep-older: the surviving record is the EXISTING point's text; the incoming
   // text is dropped (no provenance is retained). For phrasing-similar CONTRADICTIONS
