@@ -31,6 +31,7 @@
 import { judgeContradiction, judgeProviderName, JUDGE_BACKENDS } from './contradiction-judge.mjs';
 import { isUsableDate, CLOCK_SKEW_TOLERANCE_MS } from './ranking.mjs';
 import { parseNumberEnv } from './env-number.mjs';
+import { withRetry } from './retry.mjs';
 
 /**
  * resolveSupersessionDirection — the pure direction rule (#276, spec §4.1).
@@ -125,21 +126,19 @@ export function resolveSupersessionDirection(p) {
  * but the pointer reflects whichever demotion ran last. No read path keys on
  * `supersededBy` (filters match `status` only), so this is informational.
  *
+ * Retried here, not by the callers: both of them log a failure and carry on, so one dropped
+ * connection would leave the old fact current next to the new one. Every attempt writes the same.
+ *
  * @param {object} params
  * @param {object} params.client       - Qdrant client with `.setPayload()`
  * @param {string} params.collection   - Collection name
  * @param {string} params.id           - Point id to supersede
  * @param {string} params.supersededBy - Id of the point that supersedes this one
+ * @throws {Error & {code:'UPSTREAM_FAILURE', cause:Error}} when every attempt failed (lib/retry.mjs)
  */
 export async function supersedePoint({ client, collection, id, supersededBy }) {
-  await client.setPayload(collection, {
-    points: [id],
-    payload: {
-      status: 'superseded',
-      supersededBy,
-      supersededAt: new Date().toISOString(),
-    },
-  });
+  const payload = { status: 'superseded', supersededBy, supersededAt: new Date().toISOString() };
+  await withRetry(() => client.setPayload(collection, { points: [id], payload }));
 }
 
 /**
