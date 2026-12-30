@@ -20,12 +20,10 @@
  * Arms: vector (real doSearch) | lexical_idealized | fusion_idealized |
  *       fusion_deployable (real qdrant MatchText + word tokenizer) | keyword_exact (descriptive)
  *
- * Run:  node --env-file=.env eval/exact-token-eval.mjs --corpus <dump.json> [--runs 2]
+ * Run:  node --env-file=.env eval/exact-token-eval.mjs --corpus <dump.json> [--runs 2] [--out <path>]
  */
 
-import { fileURLToPath } from 'node:url';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import {
   tokenizeIdealized, tokenizeDeployable, buildIndex, score as bm25Score, matchTextCandidates,
@@ -37,6 +35,7 @@ import { isRecallable } from '../lib/recallable.mjs';
 import { isSystemDoc } from '../lib/system-docs.mjs';
 import { requestParams, defaults } from '../lib/provider/openai.mjs';
 import { connectQdrant } from './lib/qdrant.mjs';
+import { writeRecord } from './lib/record.mjs';
 
 // ─── FROZEN ACCEPT RULE (spec §5.3) — do not edit after a number is observed ───
 const GATES = {
@@ -482,9 +481,7 @@ async function main() {
     results.decision = Object.values(verdicts).every(Boolean) ? 'SHIP-CANDIDATE (pending G4 second run)' : 'PARK';
     log(`\n  DECISION: ${results.decision}\n`);
 
-    const outPath = fileURLToPath(new URL('./results/2026-07-28-exact-token-gap.json', import.meta.url));
-    await mkdir(dirname(outPath), { recursive: true });
-    await writeFile(outPath, JSON.stringify({ timestamp: new Date().toISOString(), ...results, per }, null, 2) + '\n', 'utf8');
+    const outPath = await writeRecord('exact-token-gap', { timestamp: new Date().toISOString(), ...results, per });
     log(`wrote ${outPath}`);
   } finally {
     await client.deleteCollection(collection).catch(() => {});

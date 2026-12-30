@@ -8,19 +8,18 @@
  * eval userId, into separate SCRATCH qdrant collections (eval_cmp_*), then query and
  * score by exact normalized content-match (both store verbatim → fair, deterministic,
  * no LLM judge). Real `memories` collection untouched; scratch collections dropped in
- * a finally. EXPECTATION: near-parity — UM and mem0 share the retrieval core (mem0 +
- * qdrant + OpenAI embeddings); UM's edge (currency/dedup/lanes) is NOT exercised by a
- * distinct-fact recall test (that's the separate staleness eval). This run confirms UM
- * does not DEGRADE raw recall.
+ * a finally. Both search the same embeddings in the same qdrant; since 3.x mem0 also mixes
+ * in a keyword search of its own, so the arms need not agree. UM's edge (currency/dedup/
+ * lanes) is NOT exercised by a distinct-fact recall test (that's the separate staleness
+ * eval). This run confirms UM does not DEGRADE raw recall.
  *
- * Run: node --env-file=.env eval/compare-um-mem0.mjs   (from server/)
+ * Run: node --env-file=.env eval/compare-um-mem0.mjs [--out <path>]   (from server/)
  */
 
 import { fileURLToPath } from 'node:url';
-import { writeFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { loadFixtureJsonl } from './memory-quality-eval.mjs';
-import { connectQdrant } from './lib/qdrant.mjs';
+import { assertMem0KeywordSearch, connectQdrant } from './lib/qdrant.mjs';
+import { writeRecord } from './lib/record.mjs';
 
 const EVAL_USER = 'um-cmp-eval';
 const VECTOR_DIM = 1536;
@@ -92,9 +91,10 @@ async function main() {
     um = score(umPer);
 
     // --- raw mem0 arm (native Memory.add/search, infer:false) ---
-    await ensure(mem0Col);
+    await drop(mem0Col); // mem0 creates its own, with keyword search
     const m0 = makeMem(mem0Col);
     for (const f of facts) await m0.add(f.text, { userId: EVAL_USER, infer: false });
+    await assertMem0KeywordSearch(client, mem0Col);
     const m0Per = [];
     for (const f of facts) {
       // #231 mem0 3.x: control arm uses mem0's NATIVE idiom (its add() writes snake user_id; default threshold kept — mem0-as-shipped).
@@ -110,9 +110,7 @@ async function main() {
   if (before != null && after !== before) throw new Error(`ISOLATION VIOLATION: memories ${before} -> ${after}`);
 
   const result = { timestamp: new Date().toISOString(), n: facts.length, mode: 'fact-recall, infer:false, exact content-match', provider: 'openai', model: 'text-embedding-3-small', arms: { um, mem0 }, memoriesUntouched: before === after };
-  const outPath = fileURLToPath(new URL('./results/2026-06-18-compare-um-mem0.json', import.meta.url));
-  await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(outPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
+  const outPath = await writeRecord('compare-um-mem0', result);
 
   console.log(`\n=== UM vs raw mem0 — fact-recall (n=${facts.length}, infer:false, exact content-match) ===`);
   console.log('metric     |   UM    |  mem0');

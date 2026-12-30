@@ -19,3 +19,14 @@ export async function connectQdrant({ env = process.env, ...options } = {}) {
   });
   return { client, host, port, vectorStore };
 }
+
+/**
+ * Throws when mem0 searched `collection` without its keyword search, by meaning alone: a mem0 arm
+ * then measures less than mem0 does, and mem0 only warns. It does so in a collection it did not
+ * create itself, on Qdrant before 1.15.2, and from the first write that fails, which it repeats
+ * without the keyword vector. Each leaves a point without that vector. Call it after the last add().
+ */
+export async function assertMem0KeywordSearch(client, collection) {
+  const { count } = await client.count(collection, { filter: { must_not: [{ has_vector: 'bm25' }] }, exact: true });
+  if (count > 0) throw new Error(`mem0's keyword search was off in ${collection}: ${count} points have no bm25 vector`);
+}

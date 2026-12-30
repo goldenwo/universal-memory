@@ -15,14 +15,13 @@
  *     the judge must DECLINE; flags which reach ≥0.84 (else they never exercise the band, review B-B2).
  *
  * Pure embed + cosine — NO qdrant, NO collections, real `memories` never opened. Needs OPENAI only.
- * Run: node --env-file=.env eval/band-ceiling-study.mjs   (from server/)
+ * Run: node --env-file=.env eval/band-ceiling-study.mjs [--out <path>]   (from server/)
  */
 
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { writeFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { loadFixtureJsonl } from './memory-quality-eval.mjs';
+import { writeRecord } from './lib/record.mjs';
 
 const FLOOR = 0.84;          // dedup floor — below this no dedup hit fires, so no in-band judge
 const CUR_CEILING = 0.87;    // current contradictionBandCeiling default (what we're widening)
@@ -112,9 +111,7 @@ async function main() {
     },
     perPair: { heldOut: hoPairs, overSupersession: osPairs, duplicates: dupPairs },
   };
-  const outPath = here('./results/2026-06-19-band-ceiling-study.json');
-  await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(outPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
+  const outPath = await writeRecord('band-ceiling-study', result);
 
   const fmt = (d) => `n=${String(d.n).padStart(2)}  min ${d.min}  p25 ${d.p25}  med ${d.median}  p75 ${d.p75}  p95 ${d.p95}  max ${d.max}`;
   console.log(`\n=== band-ceiling study — confident-duplicate floor (model ${result.model}) ===`);

@@ -22,10 +22,9 @@
  */
 
 import { fileURLToPath } from 'node:url';
-import { writeFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { loadFixtureJsonl } from './memory-quality-eval.mjs';
 import { connectQdrant } from './lib/qdrant.mjs';
+import { writeRecord } from './lib/record.mjs';
 
 const EVAL_USER = 'um-bridge-eval';
 const VECTOR_DIM = 1536;
@@ -69,7 +68,6 @@ function score(perQuery) {
   out.misses = perQuery.filter((q) => !q.bodies.some((b) => b.includes(q.answerNorm))).map((q) => q.id);
   return out;
 }
-function parseOut(argv) { for (let i = 2; i < argv.length; i++) if (argv[i] === '--out') return argv[i + 1]; return null; }
 
 async function main() {
   process.env.MEM0_USER_ID = EVAL_USER;
@@ -142,11 +140,7 @@ async function main() {
     provider: process.env.UM_EMBEDDING_PROVIDER ?? 'openai', model: process.env.UM_EMBEDDING_MODEL ?? 'text-embedding-3-small',
     arms: { bridge, directUM: DIRECT }, memoriesUntouched: before === after,
   };
-  const outPath = parseOut(process.argv) ?? fileURLToPath(new URL('./results/2026-06-19-bridge-recall-run1.json', import.meta.url));
-  const latestPath = fileURLToPath(new URL('./results/bridge-recall-latest.json', import.meta.url));
-  await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(outPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
-  await writeFile(latestPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
+  const outPath = await writeRecord('bridge-recall', result, { latest: true });
 
   console.log(`\n=== arm4 BRIDGE-recall — claude-mem content via real bridge translate -> UM (n=${rows.length}) ===`);
   console.log('metric     | bridge  | direct UM | delta');

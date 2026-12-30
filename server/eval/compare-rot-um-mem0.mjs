@@ -31,9 +31,7 @@
  */
 
 import { fileURLToPath } from 'node:url';
-import { writeFile, mkdir } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { loadFixtureJsonl } from './memory-quality-eval.mjs';
 import { embed } from '../lib/embed.mjs';
 import {
@@ -41,7 +39,8 @@ import {
   survivorIdentityViolations, resurrectionScan, aggregateRotByDepth,
   gapByDepth, rungValidity, judgeConfidenceByCycle, formatRotSweep, calibrationBand,
 } from './lib/rot.mjs';
-import { connectQdrant } from './lib/qdrant.mjs';
+import { assertMem0KeywordSearch, connectQdrant } from './lib/qdrant.mjs';
+import { writeRecord } from './lib/record.mjs';
 
 const EVAL_USER = 'um-rot-cmp-eval';
 const VECTOR_DIM = 1536;                  // text-embedding-3-small
@@ -54,11 +53,6 @@ function assertScratchSafe(name) {
   if (typeof name !== 'string' || !name.startsWith(SCRATCH_PREFIX) || name === 'memories') {
     throw new Error(`rot-compare: refusing non-scratch collection '${name}' — must start with '${SCRATCH_PREFIX}' and never be 'memories'`);
   }
-}
-
-function parseOut(argv) {
-  for (let i = 2; i < argv.length; i++) if (argv[i] === '--out') return argv[i + 1];
-  return null;
 }
 
 /** Parse `--arms "um,mem0"` (default both). Returns { armsUm: boolean } — true ⇒ mem0 arm skipped. */
@@ -187,7 +181,7 @@ async function main() {
   /** mem0-arm chain seeding: native add/search, infer:false, NO currency layer → retrieval-only snapshots. */
   async function mem0Chain(row, idx) {
     const col = `${SCRATCH_PREFIX}mem0_${rid}_${idx}`;
-    await ensure(col); created.add(col);
+    await drop(col); created.add(col); // mem0 creates its own, with keyword search
     const mem = makeMem(col);
     const snapshots = [];
     for (let i = 0; i < row.facts.length; i++) {
@@ -199,6 +193,7 @@ async function main() {
       const bodies = arr.map((x) => norm(x.memory ?? x.text ?? ''));
       snapshots.push({ depth, retrieval: retrievalPurity(bodies, row.facts.map(norm), depth) });
     }
+    await assertMem0KeywordSearch(client, col);
     await drop(col); created.delete(col);
     return { id: row.id, snapshots };
   }
@@ -282,13 +277,7 @@ async function main() {
   }
 
   // --- Write results + render ---
-  const date = new Date().toISOString().slice(0, 10);
-  const outPath = parseOut(process.argv) ?? fileURLToPath(new URL(`./results/mq-rot-sweep-${date}.json`, import.meta.url));
-  const latestPath = fileURLToPath(new URL('./results/mq-rot-sweep-latest.json', import.meta.url));
-  await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(outPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
-  await mkdir(dirname(latestPath), { recursive: true });
-  await writeFile(latestPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
+  const outPath = await writeRecord('mq-rot-sweep', result, { latest: true });
 
   console.log('\n' + formatRotSweep(result));
 

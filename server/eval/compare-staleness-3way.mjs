@@ -27,10 +27,9 @@
  */
 
 import { fileURLToPath } from 'node:url';
-import { writeFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { loadFixtureJsonl } from './memory-quality-eval.mjs';
-import { connectQdrant } from './lib/qdrant.mjs';
+import { assertMem0KeywordSearch, connectQdrant } from './lib/qdrant.mjs';
+import { writeRecord } from './lib/record.mjs';
 
 const EVAL_USER = 'um-stale3-eval';
 const VECTOR_DIM = 1536;
@@ -54,7 +53,6 @@ function scoreArm(perRow) {
     neither: frac(perRow, (r) => !r.surfacedStale && !r.surfacedCurrent),
   };
 }
-function parseOut(argv) { for (let i = 2; i < argv.length; i++) if (argv[i] === '--out') return argv[i + 1]; return null; }
 
 async function main() {
   process.env.MEM0_USER_ID = EVAL_USER;
@@ -118,10 +116,11 @@ async function main() {
 
       // --- mem0 arms (infer:false then infer:true) ---
       for (const [infer, col, sink] of [[false, m0fCol, m0fPerRow], [true, m0tCol, m0tPerRow]]) {
-        await ensure(col); created.add(col);
+        await drop(col); created.add(col); // mem0 creates its own, with keyword search
         const m0 = makeMem(col);
         await m0.add(row.original_fact, { userId: EVAL_USER, infer });
         await m0.add(row.updated_fact, { userId: EVAL_USER, infer });
+        await assertMem0KeywordSearch(client, col);
         // #231 mem0 3.x: control arm uses mem0's NATIVE idiom (its add() writes snake user_id; default threshold kept — mem0-as-shipped).
         const sr = await m0.search(row.query, { filters: { user_id: EVAL_USER }, topK: 10 });
         const arr = Array.isArray(sr) ? sr : (sr?.results ?? []);
@@ -163,11 +162,7 @@ async function main() {
     perRow: { um: umPerRow, mem0False: m0fPerRow, mem0True: m0tPerRow },
     memoriesUntouched: before === after,
   };
-  const outPath = parseOut(process.argv) ?? fileURLToPath(new URL('./results/2026-06-19-staleness-3way-run1.json', import.meta.url));
-  const latestPath = fileURLToPath(new URL('./results/staleness-3way-latest.json', import.meta.url));
-  await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(outPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
-  await writeFile(latestPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
+  const outPath = await writeRecord('staleness-3way', result, { latest: true });
 
   const p = (x) => (x == null ? ' n/a ' : x.toFixed(3));
   console.log(`\n=== UM vs mem0:false vs mem0:TRUE — STALENESS (n=${rows.length}, value-token detection) ===`);
