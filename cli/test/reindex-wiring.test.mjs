@@ -122,10 +122,20 @@ const envOf = (inst, model) => ({
   MEM0_MCP_PORT: String(closedPort),
 });
 
-function freePort() {
-  return new Promise((r) => {
-    const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => r(port)); });
-  });
+/**
+ * A port nothing listens on, below those the system gives out itself (from 32768 on Linux, 49152
+ * on Windows and macOS). One of those may not stay free: other test files run at the same time
+ * and let the system choose the ports of their servers.
+ */
+async function freePort() {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 12000);
+    const free = await new Promise((resolve, reject) => {
+      const s = createServer().listen(port, '127.0.0.1', () => s.close(() => resolve(true)));
+      s.once('error', (e) => (e.code === 'EADDRINUSE' || e.code === 'EACCES' ? resolve(false) : reject(e)));
+    });
+    if (free) return port;
+  }
 }
 
 /** Runs the CLI from a folder that is not the repo; resolves to its exit code and output. */
