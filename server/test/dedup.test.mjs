@@ -405,6 +405,44 @@ test('T6b: fail-soft on setPayload error → falls through to upsert (creates ne
     // This is the documented fail-soft behavior — bounded by outage duration.
     assert.equal(res.results[0].event, 'ADD');
     assert.equal(qdrant.upserts.length, 1);
+    assert.equal(qdrant.setPayloads.length, 4, 'the first try and three retries');
+  });
+});
+
+test('T6c: a merge write that fails once is tried again → merged, no near-duplicate', async () => {
+  await withDedupOn(async () => {
+    const qdrant = makeMockQdrant();
+    // Layer 2 hit: another text, so a plain upsert would add a second point.
+    qdrant.scrollResult = { points: [] };
+    qdrant.searchResult = [{
+      id: 'existing', score: 0.97,
+      payload: { userId: 'u-1', data: 'similar text', hash: 'h-other', surfaces: ['cli'], dedupCount: 2 },
+    }];
+    // The write arrives, the answer is lost: the second try must not count again.
+    const { setPayload } = qdrant.client;
+    let lost = false;
+    qdrant.client.setPayload = async (...args) => {
+      const answer = await setPayload(...args);
+      if (!lost) { lost = true; throw new Error('other side closed'); }
+      return answer;
+    };
+
+    const res = await umAdd({
+      memory: makeMockMemory(),
+      text: 'X',
+      userId: 'u-1',
+      surface: 'claude-code',
+      infer: false,
+      _factsProviderOverride: factsOverride,
+      _embedProviderOverride: embedOverride,
+      _qdrantClient: qdrant.client,
+    });
+
+    assert.equal(res.results[0].event, 'DEDUP_MERGED');
+    assert.equal(qdrant.upserts.length, 0, 'no second current fact');
+    assert.equal(qdrant.setPayloads.length, 2);
+    assert.deepEqual(qdrant.setPayloads[1], qdrant.setPayloads[0], 'both tries write the same');
+    assert.equal(qdrant.setPayloads[1].body.payload.dedupCount, 3);
   });
 });
 
