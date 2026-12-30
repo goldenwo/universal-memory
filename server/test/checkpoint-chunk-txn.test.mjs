@@ -792,6 +792,31 @@ test('5b: detector returns detections -> supersede called + digest appended befo
   await fs.rm(vault, { recursive: true, force: true });
 });
 
+test('5b: the write that marks a fact as superseded is tried again after a dropped connection', async () => {
+  const vault = makeVault();
+  const written = [];
+  let dropped = false;
+  const qdrantClient = {
+    setPayload: async (collection, body) => {
+      if (!dropped) { dropped = true; throw new Error('other side closed'); }
+      written.push([collection, body.points, body.payload.status, body.payload.supersededBy]);
+    },
+  };
+  const result = await runChunkTransaction(
+    baseArgs(vault, { lane: 'test-lane', skipStateMerge: true }),
+    baseDeps({ // no supersedePoint: the server's own
+      qdrantClient, collection: 'facts',
+      isAutoSupersedeEnabled: () => true,
+      detectContradictions: async () => [{ targetId: 'fact-1', supersededBy: 'fact-2', confidence: 0.9, reasoning: 'contradicts' }],
+    }),
+  );
+  assert.ok(result.committed, `expected committed, got: ${JSON.stringify(result)}`);
+  assert.equal(dropped, true);
+  assert.deepEqual(written, [['facts', ['fact-1'], 'superseded', 'fact-2']]);
+  assert.match(await fs.readFile(path.join(vault, result.committed.summaryPath), 'utf8'), /Auto-superseded/);
+  await fs.rm(vault, { recursive: true, force: true });
+});
+
 test('5b: real detector eligibility gate no-ops when lane/persona are both absent (fast no-op, chunk still committed)', async () => {
   const vault = makeVault();
   // No detectContradictions/supersedePoint override here — this exercises the

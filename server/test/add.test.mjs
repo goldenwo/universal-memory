@@ -623,6 +623,27 @@ test('Gap-5 P3: demotion failure is fail-soft — newer stays current, write suc
   assert.equal(q.upserts.length, 1, 'newer fact persisted as current even though demotion failed');
   assert.equal(q.upserts[0].body.points[0].payload.status, 'current');
   assert.equal(result.results.length, 1, 'umAdd returned a result (did not throw)');
+  assert.equal(result.results[0].event, 'ADD', 'not reported as a supersession');
+  assert.equal(q.setPayloads.length, 4, 'the first try and three retries');
+});
+
+test('a demotion that fails once is tried again: the older fact is superseded, not left current', async () => {
+  const older = { id: 'older-pt-3b', score: 0.85, payload: { valid_from: '2026-01-01T00:00:00.000Z', data: 'old', lane: 'work', status: 'current' } };
+  const q = makeMockQdrantInband({ searchHit: older });
+  const { setPayload } = q.client;
+  let dropped = false;
+  q.client.setPayload = async (...args) => {
+    if (!dropped) { dropped = true; throw new Error('other side closed'); }
+    return setPayload(...args);
+  };
+  const result = await umAdd({
+    memory: makeMockMemory(), text: 'new contradicting fact', userId: 'u1', metadata: { lane: 'work' }, infer: false,
+    _embedProviderOverride: embedDummy, _qdrantClient: q.client,
+    _autoSupersedeEnabled: true, _judgeContradiction: judgeContradicts,
+  });
+  assert.equal(dropped, true);
+  assert.deepEqual(q.setPayloads.map((s) => [s.body.points, s.body.payload.status]), [[['older-pt-3b'], 'superseded']]);
+  assert.equal(result.results[0].event, 'SUPERSEDED_INBAND');
 });
 
 // (b) out-of-band (cosine above the 0.95 confident-dup floor) → unchanged keep-older; judge NOT consulted.
