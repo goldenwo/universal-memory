@@ -30,10 +30,9 @@
  */
 
 import { fileURLToPath } from 'node:url';
-import { writeFile, mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
 import { loadFixtureJsonl } from './memory-quality-eval.mjs';
-import { connectQdrant } from './lib/qdrant.mjs';
+import { assertMem0KeywordSearch, connectQdrant } from './lib/qdrant.mjs';
+import { writeRecord } from './lib/record.mjs';
 
 const EVAL_USER = 'um-stale-cmp-eval';
 const VECTOR_DIM = 1536;                  // text-embedding-3-small
@@ -63,11 +62,6 @@ function scoreArm(perRow) {
     bothReturned: frac(perRow, (r) => r.surfacedOriginal && r.surfacedUpdated),    // ambiguity failure
     neither: frac(perRow, (r) => !r.surfacedOriginal && !r.surfacedUpdated),       // lost both (edge)
   };
-}
-
-function parseOut(argv) {
-  for (let i = 2; i < argv.length; i++) if (argv[i] === '--out') return argv[i + 1];
-  return null;
 }
 
 async function main() {
@@ -146,10 +140,11 @@ async function main() {
       await drop(umCol); created.delete(umCol);
 
       // --- raw mem0 arm: native add/search, infer:false, NO currency layer ---
-      await ensure(mem0Col); created.add(mem0Col);
+      await drop(mem0Col); created.add(mem0Col); // mem0 creates its own, with keyword search
       const m0 = makeMem(mem0Col);
       await m0.add(row.original_fact, { userId: EVAL_USER, infer: false });
       await m0.add(row.updated_fact, { userId: EVAL_USER, infer: false });
+      await assertMem0KeywordSearch(client, mem0Col);
       // #231 mem0 3.x: control arm uses mem0's NATIVE idiom (its add() writes snake user_id; default threshold kept — mem0-as-shipped).
       const m0Sr = await m0.search(row.query, { filters: { user_id: EVAL_USER }, topK: 10 });
       const m0Arr = Array.isArray(m0Sr) ? m0Sr : (m0Sr?.results ?? []);
@@ -196,12 +191,7 @@ async function main() {
     perRow: { um: umPerRow, mem0: mem0PerRow },
     memoriesUntouched: before === after,
   };
-  const outPath = parseOut(process.argv) ?? fileURLToPath(new URL('./results/2026-06-19-staleness-compare-run1.json', import.meta.url));
-  const latestPath = fileURLToPath(new URL('./results/staleness-compare-latest.json', import.meta.url));
-  await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(outPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
-  await mkdir(dirname(latestPath), { recursive: true });
-  await writeFile(latestPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
+  const outPath = await writeRecord('staleness-compare', result, { latest: true });
 
   const pct = (x) => (x == null ? ' n/a ' : x.toFixed(3));
   console.log(`\n=== UM vs raw mem0 — STALENESS (n=${rows.length}, seed orig → contradiction → neutral query; exact content-match, infer:false) ===`);
